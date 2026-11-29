@@ -1,0 +1,97 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --sf-accent: #E50914;
+  --sf-accent-hover: #f41824;
+  --sf-bg: #0D0D0D;
+  --sf-surface: #1A1A1A;
+  --sf-surface-elevated: #242424;
+  --sf-border: rgba(255, 255, 255, 0.1);
+  --sf-text: #FFFFFF;
+  --sf-text-muted: #B3B3B3;
+  --sf-success: #22C55E;
+  --sf-warning: #F59E0B;
+}
+
+[data-theme="streamflix-red"] {
+  --sf-accent: #E50914;
+  --sf-accent-hover: #f41824;
+  --sf-bg: #0D0D0D;
+  --sf-surface: #1A1A1A;
+  --sf-surface-elevated: #242424;
+  --sf-border: rgba(255, 255, 255, 0.1);
+  --sf-text: #FFFFFF;
+  --sf-text-muted: #B3B3B3;
+}
+
+[data-theme="midnight-cinema"] {
+  --sf-accent: #E50914;
+  --sf-accent-hover: #f41824;
+  --sf-bg: #070B14;
+  --sf-surface: #111827;
+  --sf-surface-elevated: #1E293B;
+  --sf-border: rgba(255, 255, 255, 0.12);
+  --sf-text: #FFFFFF;
+  --sf-text-muted: #94A3B8;
+}
+
+[data-theme="emerald-vault"] {
+  --sf-accent: #10B981;
+  --sf-accent-hover: #059669;
+  --sf-bg: #090D0B;
+  --sf-surface: #121A16;
+  --sf-surface-elevated: #1A2620;
+  --sf-border: rgba(255, 255, 255, 0.1);
+  --sf-text: #FFFFFF;
+  --sf-text-muted: #A7B5AE;
+}
+
+[data-theme="light-studio"] {
+  --sf-accent: #E50914;
+  --sf-accent-hover: #C80812;
+  --sf-bg: #F6F7F9;
+  --sf-surface: #FFFFFF;
+  --sf-surface-elevated: #ECEFF3;
+  --sf-border: rgba(15, 23, 42, 0.12);
+  --sf-text: #0F172A;
+  --sf-text-muted: #475569;
+}
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--sf-bg);
+    color: var(--sf-text);
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Outfit', 'Plus Jakarta Sans', sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbar for horizontal catalogue rows */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

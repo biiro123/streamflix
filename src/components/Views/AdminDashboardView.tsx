@@ -1,0 +1,1358 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BarChart3,
+  Check,
+  CreditCard,
+  Download,
+  Edit3,
+  Film,
+  LogOut,
+  Megaphone,
+  MessageSquare,
+  Palette,
+  Plus,
+  RefreshCw,
+  Settings,
+  Shield,
+  Trash2,
+  Upload,
+  Users,
+} from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import type {
+  AdminOverviewData,
+  ChatMessage,
+  ThemeId,
+  TitleItem,
+  TransactionRecord,
+  UserProfile,
+} from '../../types';
+import { PagePager } from '../PagePager';
+
+type AdminTab =
+  | 'overview'
+  | 'content'
+  | 'requests'
+  | 'customers'
+  | 'finance'
+  | 'analytics'
+  | 'marketing'
+  | 'settings';
+
+interface SubscriberRow extends UserProfile {
+  activeStreams: Array<{ sessionId: string; deviceName: string }>;
+  downloadsCount: number;
+}
+
+export const AdminDashboardView: React.FC = () => {
+  const {
+    adminToken,
+    adminUsername,
+    setAdminAuth,
+    refreshCatalog,
+    refreshNotifications,
+    requests,
+    refreshRequests,
+    settings,
+    showToast,
+  } = useApp();
+
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [loginUser, setLoginUser] = useState('');
+  const [loginPass, setLoginPass] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [overview, setOverview] = useState<AdminOverviewData | null>(null);
+  const [adminTitles, setAdminTitles] = useState<TitleItem[]>([]);
+  const [subscribers, setSubscribers] = useState<SubscriberRow[]>([]);
+  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [adminChatReply, setAdminChatReply] = useState('');
+
+  // Upload / Edit movie form state
+  const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
+  const [formTitle, setFormTitle] = useState('');
+  const [formTitleFr, setFormTitleFr] = useState('');
+  const [formType, setFormType] = useState<'movie' | 'series'>('movie');
+  const [formVj, setFormVj] = useState('VJ Junior');
+  const [formYear, setFormYear] = useState(2026);
+  const [formDuration, setFormDuration] = useState('2h 05m');
+  const [formTags, setFormTags] = useState('Action, Crime');
+  const [formSynopsis, setFormSynopsis] = useState('');
+  const [formPosterUrl, setFormPosterUrl] = useState('/src/assets/images/poster_crime_shadow_1795980292484.jpg');
+  const [formVideoUrl, setFormVideoUrl] = useState('');
+  const [formIsFree, setFormIsFree] = useState(false);
+  const [formIsFeatured, setFormIsFeatured] = useState(false);
+  const [formStatus, setFormStatus] = useState<TitleItem['status']>('published');
+  const [uploadingFile, setUploadingFile] = useState(false);
+
+  // Settings form
+  const [themeVal, setThemeVal] = useState<ThemeId>(settings.theme);
+  const [activeNotifVal, setActiveNotifVal] = useState(settings.activeNotifications);
+  const [mtnNumber, setMtnNumber] = useState(settings.mtnMomoNumber);
+  const [mtnName, setMtnName] = useState(settings.mtnAccountName);
+  const [airtelNumber, setAirtelNumber] = useState(settings.airtelMoneyNumber);
+  const [airtelName, setAirtelName] = useState(settings.airtelAccountName);
+  const [cardLabel, setCardLabel] = useState(settings.cardGatewayLabel);
+
+  // Change admin credentials
+  const [currPass, setCurrPass] = useState('');
+  const [newAdminUser, setNewAdminUser] = useState('');
+  const [newAdminPass, setNewAdminPass] = useState('');
+
+  // Broadcast notification
+  const [notifTitle, setNotifTitle] = useState('');
+  const [notifMsg, setNotifMsg] = useState('');
+
+  // Customer filter
+  const [custSearch, setCustSearch] = useState('');
+
+  useEffect(() => {
+    fetch('/api/admin/auth/status')
+      .then((r) => r.json())
+      .then((d) => {
+        setNeedsSetup(Boolean(d.needsSetup));
+        setAuthChecked(true);
+      })
+      .catch(() => setAuthChecked(true));
+  }, []);
+
+  const loadAdminData = async (tok: string) => {
+    const headers = { Authorization: `Bearer ${tok}` };
+    const [ovRes, catRes, subRes, txRes, chatRes] = await Promise.all([
+      fetch('/api/admin/overview', { headers }),
+      fetch('/api/admin/catalog', { headers }),
+      fetch('/api/admin/subscribers', { headers }),
+      fetch('/api/admin/transactions', { headers }),
+      fetch('/api/chat', { headers }),
+    ]);
+    if (ovRes.ok) setOverview(await ovRes.json());
+    if (catRes.ok) {
+      const d = await catRes.json();
+      setAdminTitles(d.titles || []);
+    }
+    if (subRes.ok) {
+      const d = await subRes.json();
+      setSubscribers(d.subscribers || []);
+    }
+    if (txRes.ok) {
+      const d = await txRes.json();
+      setTransactions(d.transactions || []);
+    }
+    if (chatRes.ok) {
+      const d = await chatRes.json();
+      setChatMessages(d.messages || []);
+    }
+    refreshRequests();
+  };
+
+  useEffect(() => {
+    if (adminToken) {
+      loadAdminData(adminToken);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminToken]);
+
+  useEffect(() => {
+    setThemeVal(settings.theme);
+    setActiveNotifVal(settings.activeNotifications);
+    setMtnNumber(settings.mtnMomoNumber);
+    setMtnName(settings.mtnAccountName);
+    setAirtelNumber(settings.airtelMoneyNumber);
+    setAirtelName(settings.airtelAccountName);
+    setCardLabel(settings.cardGatewayLabel);
+  }, [settings]);
+
+  const handleAdminAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const endpoint = needsSetup ? '/api/admin/auth/setup' : '/api/admin/auth/login';
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: loginUser, password: loginPass }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setAuthError(data.error || 'Authentication failed');
+      return;
+    }
+    setNeedsSetup(false);
+    setAdminAuth(data.token, data.username);
+    setLoginPass('');
+    showToast(`Signed in as Admin: ${data.username}`);
+  };
+
+  const handleFileUpload = async (file: File, target: 'poster' | 'video') => {
+    if (!adminToken) return;
+    setUploadingFile(true);
+    try {
+      const res = await fetch('/api/admin/upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'x-filename': file.name,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: file,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Upload failed');
+        return;
+      }
+      if (target === 'poster') setFormPosterUrl(data.url);
+      else setFormVideoUrl(data.url);
+      showToast(`Uploaded ${file.name} (${data.sizeMb} MB)`);
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
+  const resetMovieForm = () => {
+    setEditingTitleId(null);
+    setFormTitle('');
+    setFormTitleFr('');
+    setFormType('movie');
+    setFormVj('VJ Junior');
+    setFormYear(2026);
+    setFormDuration('2h 05m');
+    setFormTags('Action, Crime');
+    setFormSynopsis('');
+    setFormPosterUrl('/src/assets/images/poster_crime_shadow_1795980292484.jpg');
+    setFormVideoUrl('');
+    setFormIsFree(false);
+    setFormIsFeatured(false);
+    setFormStatus('published');
+  };
+
+  const startEditTitle = (item: TitleItem) => {
+    setEditingTitleId(item.id);
+    setFormTitle(item.title);
+    setFormTitleFr(item.titleFr);
+    setFormType(item.type);
+    setFormVj(item.vjName);
+    setFormYear(item.year);
+    setFormDuration(item.duration);
+    setFormTags(item.tags.join(', '));
+    setFormSynopsis(item.synopsis);
+    setFormPosterUrl(item.posterUrl);
+    setFormVideoUrl(item.videoUrl);
+    setFormIsFree(item.isFree);
+    setFormIsFeatured(item.isFeatured);
+    setFormStatus(item.status);
+    setActiveTab('content');
+  };
+
+  const saveMovieOrSeries = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    const payload = {
+      title: formTitle,
+      titleFr: formTitleFr || formTitle,
+      type: formType,
+      vjName: formVj,
+      year: formYear,
+      duration: formDuration,
+      tags: formTags,
+      synopsis: formSynopsis,
+      posterUrl: formPosterUrl,
+      backdropUrl: formPosterUrl,
+      videoUrl: formVideoUrl,
+      isFree: formIsFree,
+      isFeatured: formIsFeatured,
+      status: formStatus,
+      seasons:
+        formType === 'series' && !editingTitleId
+          ? [
+              {
+                seasonNumber: 1,
+                title: 'Season 1',
+                totalSizeMb: 620,
+                episodes: [
+                  {
+                    id: `ep-${Date.now()}-1`,
+                    episodeNumber: 1,
+                    title: 'Episode 1',
+                    duration: '45m',
+                    videoUrl: formVideoUrl,
+                    sizeMb: 310,
+                  },
+                ],
+              },
+            ]
+          : undefined,
+    };
+
+    const url = editingTitleId ? `/api/admin/titles/${editingTitleId}` : '/api/admin/titles';
+    const method = editingTitleId ? 'PATCH' : 'POST';
+    const res = await fetch(url, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.ok) {
+      showToast(editingTitleId ? 'Movie details updated!' : 'New title uploaded & published!');
+      resetMovieForm();
+      await Promise.all([loadAdminData(adminToken), refreshCatalog(), refreshNotifications()]);
+    }
+  };
+
+  const deleteTitle = async (id: string) => {
+    if (!adminToken) return;
+    const res = await fetch(`/api/admin/titles/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    if (res.ok) {
+      showToast('Title deleted.');
+      await Promise.all([loadAdminData(adminToken), refreshCatalog()]);
+    }
+  };
+
+  const updateMovieRequest = async (id: string, status: 'pending' | 'uploaded', adminMessage: string) => {
+    if (!adminToken) return;
+    const res = await fetch(`/api/admin/requests/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ status, adminMessage }),
+    });
+    if (res.ok) {
+      showToast(`Request updated to ${status}`);
+      await Promise.all([refreshRequests(), refreshNotifications()]);
+    }
+  };
+
+  const saveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    const res = await fetch('/api/admin/settings', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        theme: themeVal,
+        activeNotifications: activeNotifVal,
+        mtnMomoNumber: mtnNumber,
+        mtnAccountName: mtnName,
+        airtelMoneyNumber: airtelNumber,
+        airtelAccountName: airtelName,
+        cardGatewayLabel: cardLabel,
+      }),
+    });
+    if (res.ok) {
+      await refreshCatalog();
+      showToast('Theme, Notifications & Subscription Deposit Contacts updated!');
+    }
+  };
+
+  const changeAdminCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    const res = await fetch('/api/admin/settings/credentials', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        currentPassword: currPass,
+        newUsername: newAdminUser,
+        newPassword: newAdminPass,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Failed to update credentials');
+      return;
+    }
+    setAdminAuth(data.token, data.username);
+    setCurrPass('');
+    setNewAdminUser('');
+    setNewAdminPass('');
+    showToast(`Admin credentials updated (${data.username})`);
+  };
+
+  const exportTransactionsCsv = () => {
+    const header = 'Reference,User,Plan,AmountUSD,AmountLocal,Currency,Method,Account,Status,Date\n';
+    const rows = transactions
+      .map(
+        (t) =>
+          `${t.reference},${t.userEmail},${t.planId},${t.amountUsd},${t.amountLocal},${t.currency},${t.paymentMethod},${t.phoneOrLast4},${t.status},${t.createdAt}`
+      )
+      .join('\n');
+    const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `streamflix-transactions-${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const sendAdminReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken || !adminChatReply.trim()) return;
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        sessionId: 'public-support',
+        text: adminChatReply,
+        asAdmin: true,
+      }),
+    });
+    if (res.ok) {
+      setAdminChatReply('');
+      await loadAdminData(adminToken);
+    }
+  };
+
+  const broadcastNotif = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    const res = await fetch('/api/admin/notifications', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ title: notifTitle, message: notifMsg, type: 'promo' }),
+    });
+    if (res.ok) {
+      setNotifTitle('');
+      setNotifMsg('');
+      await refreshNotifications();
+      showToast('Notification broadcast sent!');
+    }
+  };
+
+  if (!adminToken) {
+    return (
+      <div className="space-y-8">
+        <div className="max-w-md mx-auto rounded-2xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-6 sm:p-8 shadow-xl">
+          <div className="flex items-center gap-2.5 mb-2">
+            <Shield className="w-6 h-6 text-[#E50914]" />
+            <h1 className="font-display text-xl font-bold">
+              {needsSetup ? 'Initial Admin Setup' : 'StreamFlix Admin Login'}
+            </h1>
+          </div>
+          <p className="text-xs text-[var(--sf-text-muted)] mb-5">
+            {needsSetup
+              ? 'First-run setup: Create your administrator username and password to unlock the StreamFlix Control Panel.'
+              : 'Enter your administrator username and password to manage movies, VJs, subscribers, transactions, and platform settings.'}
+          </p>
+
+          {!authChecked ? (
+            <div className="text-xs text-[var(--sf-text-muted)]">Checking admin status...</div>
+          ) : (
+            <form onSubmit={handleAdminAuth} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                  Admin Username
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={loginUser}
+                  onChange={(e) => setLoginUser(e.target.value)}
+                  placeholder="admin"
+                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                  Admin Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={loginPass}
+                  onChange={(e) => setLoginPass(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
+                />
+              </div>
+              {authError && (
+                <div className="rounded-lg border border-[#E50914]/50 bg-[#E50914]/10 px-3 py-2 text-xs text-white">
+                  {authError}
+                </div>
+              )}
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[44px]"
+              >
+                {needsSetup ? 'Create Admin Account & Enter Dashboard' : 'Sign In to Admin Dashboard'}
+              </button>
+            </form>
+          )}
+        </div>
+        <PagePager current="admin" />
+      </div>
+    );
+  }
+
+  const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
+    { id: 'overview', label: 'Overview', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'content', label: 'Content & Upload', icon: <Film className="w-4 h-4" /> },
+    { id: 'requests', label: 'Movie Requests', icon: <MessageSquare className="w-4 h-4" /> },
+    { id: 'customers', label: 'Subscribers', icon: <Users className="w-4 h-4" /> },
+    { id: 'finance', label: 'Transactions', icon: <CreditCard className="w-4 h-4" /> },
+    { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'marketing', label: 'Notifications', icon: <Megaphone className="w-4 h-4" /> },
+    { id: 'settings', label: 'Control Panel', icon: <Settings className="w-4 h-4" /> },
+  ];
+
+  const filteredSubs = subscribers.filter((s) => {
+    const q = custSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.fullName.toLowerCase().includes(q) ||
+      s.email.toLowerCase().includes(q) ||
+      s.phone.toLowerCase().includes(q) ||
+      s.id.toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--sf-border)]">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold">StreamFlix Admin Console</h1>
+          <p className="text-xs text-[var(--sf-text-muted)]">Signed in as {adminUsername}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => loadAdminData(adminToken)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-surface)] px-3 py-2 text-xs font-semibold min-h-[40px]"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminAuth(null, null)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E50914]/50 px-3 py-2 text-xs font-semibold text-[#E50914] min-h-[40px]"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Admin Sidebar */}
+        <aside className="lg:col-span-3 flex lg:flex-col gap-1.5 overflow-x-auto pb-2 lg:pb-0">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 min-h-[42px] ${
+                activeTab === tab.id
+                  ? 'bg-[#E50914] text-white'
+                  : 'border border-[var(--sf-border)] bg-[var(--sf-surface)] text-[var(--sf-text-muted)] hover:text-[var(--sf-text)]'
+              }`}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </aside>
+
+        {/* Admin Workspace */}
+        <div className="lg:col-span-9 space-y-6">
+          {activeTab === 'overview' && overview && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4">
+                  <div className="text-xs text-[var(--sf-text-muted)]">Registered Users</div>
+                  <div className="font-mono-num text-2xl font-bold mt-1">{overview.metrics.registeredUsers}</div>
+                </div>
+                <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4">
+                  <div className="text-xs text-[var(--sf-text-muted)]">Active Subscribers</div>
+                  <div className="font-mono-num text-2xl font-bold mt-1 text-[#22C55E]">
+                    {overview.metrics.activeSubscribers}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4">
+                  <div className="text-xs text-[var(--sf-text-muted)]">Concurrent Streams</div>
+                  <div className="font-mono-num text-2xl font-bold mt-1">{overview.metrics.concurrentStreams}</div>
+                </div>
+                <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4">
+                  <div className="text-xs text-[var(--sf-text-muted)]">Verified Revenue</div>
+                  <div className="font-mono-num text-2xl font-bold mt-1">
+                    ${overview.metrics.totalRevenueUsd.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4 space-y-3">
+                  <h3 className="font-display font-bold text-sm">Top Streamed Titles</h3>
+                  <div className="space-y-2 text-xs">
+                    {overview.topTitles.map((t) => (
+                      <div key={t.id} className="flex items-center justify-between">
+                        <span className="truncate pr-2">
+                          {t.title} ({t.vjName})
+                        </span>
+                        <span className="font-mono-num text-[var(--sf-text-muted)]">
+                          {t.views.toLocaleString()} views
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4 space-y-3">
+                  <h3 className="font-display font-bold text-sm">Recent Security &amp; Audit Events</h3>
+                  <div className="space-y-2 text-xs max-h-44 overflow-y-auto">
+                    {overview.auditLogs.slice(0, 8).map((log) => (
+                      <div key={log.id} className="flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          <strong>{log.actor}</strong>: {log.action}
+                        </span>
+                        <span className="font-mono-num text-[11px] text-[var(--sf-text-muted)] shrink-0">
+                          {new Date(log.createdAt).toLocaleTimeString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'content' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={saveMovieOrSeries}
+                className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-lg font-bold flex items-center gap-2">
+                    {editingTitleId ? <Edit3 className="w-4 h-4 text-[#E50914]" /> : <Plus className="w-4 h-4 text-[#E50914]" />}
+                    <span>{editingTitleId ? 'Edit Movie / Series Details' : 'Upload New Movie or Series'}</span>
+                  </h2>
+                  {editingTitleId && (
+                    <button
+                      type="button"
+                      onClick={resetMovieForm}
+                      className="text-xs text-[var(--sf-text-muted)] hover:text-white"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Title (English)</label>
+                    <input
+                      type="text"
+                      required
+                      value={formTitle}
+                      onChange={(e) => setFormTitle(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Title (French)</label>
+                    <input
+                      type="text"
+                      value={formTitleFr}
+                      onChange={(e) => setFormTitleFr(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Content Type</label>
+                    <select
+                      value={formType}
+                      onChange={(e) => setFormType(e.target.value as 'movie' | 'series')}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    >
+                      <option value="movie">Movie</option>
+                      <option value="series">Series</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">VJ Name</label>
+                    <input
+                      type="text"
+                      required
+                      value={formVj}
+                      onChange={(e) => setFormVj(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Release Year</label>
+                    <input
+                      type="number"
+                      value={formYear}
+                      onChange={(e) => setFormYear(Number(e.target.value))}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Duration</label>
+                    <input
+                      type="text"
+                      value={formDuration}
+                      onChange={(e) => setFormDuration(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                      Categories / Tags (comma-separated)
+                    </label>
+                    <input
+                      type="text"
+                      value={formTags}
+                      onChange={(e) => setFormTags(e.target.value)}
+                      placeholder="Action, Crime, Adventure, Hollywood"
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Publish State</label>
+                    <select
+                      value={formStatus}
+                      onChange={(e) => setFormStatus(e.target.value as TitleItem['status'])}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    >
+                      <option value="published">Published</option>
+                      <option value="draft">Draft</option>
+                      <option value="processing">Processing</option>
+                      <option value="scheduled">Scheduled</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Synopsis</label>
+                  <textarea
+                    rows={2}
+                    value={formSynopsis}
+                    onChange={(e) => setFormSynopsis(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="block text-xs text-[var(--sf-text-muted)]">
+                      High-Res Poster (Upload Image or Paste URL)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={formPosterUrl}
+                        onChange={(e) => setFormPosterUrl(e.target.value)}
+                        className="flex-1 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-xs"
+                      />
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-xs font-semibold cursor-pointer hover:border-[#E50914]">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Poster</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleFileUpload(f, 'poster');
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs text-[var(--sf-text-muted)]">
+                      Video File (.mp4 / .webm) or Stream URL
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={formVideoUrl}
+                        onChange={(e) => setFormVideoUrl(e.target.value)}
+                        placeholder="Optional MP4/WebM URL or upload"
+                        className="flex-1 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-xs"
+                      />
+                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-xs font-semibold cursor-pointer hover:border-[#E50914]">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Video</span>
+                        <input
+                          type="file"
+                          accept="video/mp4,video/webm"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleFileUpload(f, 'video');
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-5 text-xs">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formIsFree}
+                      onChange={(e) => setFormIsFree(e.target.checked)}
+                      className="accent-[#E50914]"
+                    />
+                    <span>Free Movie (No Subscription Required)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formIsFeatured}
+                      onChange={(e) => setFormIsFeatured(e.target.checked)}
+                      className="accent-[#E50914]"
+                    />
+                    <span>Feature in Homepage Hero Carousel</span>
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={uploadingFile}
+                  className="rounded-lg bg-[#E50914] hover:bg-[#f41824] px-5 py-2.5 text-sm font-semibold text-white min-h-[42px]"
+                >
+                  {uploadingFile
+                    ? 'Uploading media...'
+                    : editingTitleId
+                    ? 'Save Movie Changes'
+                    : 'Upload & Publish Title'}
+                </button>
+              </form>
+
+              {/* Catalogue Table with Edit & Delete */}
+              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--sf-border)] text-[var(--sf-text-muted)]">
+                    <tr>
+                      <th className="p-3">Title</th>
+                      <th className="p-3">Type</th>
+                      <th className="p-3">VJ</th>
+                      <th className="p-3">Year</th>
+                      <th className="p-3">Access</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--sf-border)]">
+                    {adminTitles.map((item) => (
+                      <tr key={item.id}>
+                        <td className="p-3 font-semibold">{item.title}</td>
+                        <td className="p-3 uppercase text-[var(--sf-text-muted)]">{item.type}</td>
+                        <td className="p-3">{item.vjName}</td>
+                        <td className="p-3 font-mono-num">{item.year}</td>
+                        <td className="p-3">
+                          <span className={item.isFree ? 'text-[#22C55E]' : 'text-[var(--sf-text-muted)]'}>
+                            {item.isFree ? 'Free' : 'Paid'}
+                          </span>
+                        </td>
+                        <td className="p-3 capitalize">{item.status}</td>
+                        <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => startEditTitle(item)}
+                            className="inline-flex items-center gap-1 rounded border border-[var(--sf-border)] px-2.5 py-1 hover:border-[#E50914]"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteTitle(item.id)}
+                            className="inline-flex items-center gap-1 rounded border border-[#E50914]/40 text-[#E50914] px-2.5 py-1 hover:bg-[#E50914] hover:text-white"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'requests' && (
+            <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--sf-border)] text-[var(--sf-text-muted)]">
+                  <tr>
+                    <th className="p-3">Movie</th>
+                    <th className="p-3">Type / VJ</th>
+                    <th className="p-3">User</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Admin Message</th>
+                    <th className="p-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--sf-border)]">
+                  {requests.map((r) => (
+                    <tr key={r.id}>
+                      <td className="p-3 font-semibold">{r.movieName}</td>
+                      <td className="p-3">
+                        {r.movieType} · {r.vjName}
+                      </td>
+                      <td className="p-3 text-[var(--sf-text-muted)]">{r.userEmail}</td>
+                      <td className="p-3">
+                        <span className={r.status === 'uploaded' ? 'text-[#22C55E] font-semibold' : 'text-[#F59E0B] font-semibold'}>
+                          {r.status === 'uploaded' ? 'Uploaded' : 'Pending'}
+                        </span>
+                      </td>
+                      <td className="p-3">{r.adminMessage}</td>
+                      <td className="p-3 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateMovieRequest(
+                              r.id,
+                              'uploaded',
+                              'Uploaded in HD with EN/FR subtitles!'
+                            )
+                          }
+                          className="rounded bg-[#22C55E] text-black font-semibold px-2.5 py-1"
+                        >
+                          Mark Uploaded
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateMovieRequest(r.id, 'pending', 'Queued for VJ recording.')
+                          }
+                          className="rounded border border-[var(--sf-border)] px-2.5 py-1"
+                        >
+                          Pending
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {activeTab === 'customers' && (
+            <div className="space-y-4">
+              <input
+                type="text"
+                value={custSearch}
+                onChange={(e) => setCustSearch(e.target.value)}
+                placeholder="Search subscribers by name, email, phone, or ID..."
+                className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-surface)] px-4 py-2.5 text-sm"
+              />
+              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--sf-border)] text-[var(--sf-text-muted)]">
+                    <tr>
+                      <th className="p-3">Customer</th>
+                      <th className="p-3">Plan / Status</th>
+                      <th className="p-3">Offline Ledger (10/10)</th>
+                      <th className="p-3">Active Streams</th>
+                      <th className="p-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--sf-border)]">
+                    {filteredSubs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-6 text-center text-[var(--sf-text-muted)]">
+                          No registered customers yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredSubs.map((s) => (
+                        <tr key={s.id}>
+                          <td className="p-3">
+                            <div className="font-semibold">{s.fullName}</div>
+                            <div className="text-[var(--sf-text-muted)]">
+                              {s.email} {s.phone ? `· ${s.phone}` : ''}
+                            </div>
+                          </td>
+                          <td className="p-3">
+                            <div>{s.subscription.planId || 'Free'}</div>
+                            <div className="text-[var(--sf-text-muted)] capitalize">{s.subscription.status}</div>
+                          </td>
+                          <td className="p-3 font-mono-num">
+                            {s.subscription.cycleMovieDownloadsUsed}/10 movies ·{' '}
+                            {s.subscription.cycleSeasonDownloadsUsed}/10 seasons
+                          </td>
+                          <td className="p-3 font-mono-num">{s.activeStreams.length} / 5</td>
+                          <td className="p-3 text-right">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await fetch(`/api/admin/subscribers/${s.id}/revoke-sessions`, {
+                                  method: 'POST',
+                                  headers: { Authorization: `Bearer ${adminToken}` },
+                                });
+                                await loadAdminData(adminToken);
+                                showToast('All device sessions revoked for subscriber.');
+                              }}
+                              className="rounded border border-[var(--sf-border)] px-2.5 py-1 hover:border-[#E50914]"
+                            >
+                              Revoke Devices
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'finance' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-lg font-bold">Transactions &amp; Reconciliation</h2>
+                <button
+                  type="button"
+                  onClick={exportTransactionsCsv}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-surface)] px-3.5 py-2 text-xs font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+              </div>
+              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--sf-border)] text-[var(--sf-text-muted)]">
+                    <tr>
+                      <th className="p-3">Ref</th>
+                      <th className="p-3">Subscriber</th>
+                      <th className="p-3">Plan</th>
+                      <th className="p-3">Method</th>
+                      <th className="p-3">Amount</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3 text-right">Manage</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--sf-border)]">
+                    {transactions.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="p-6 text-center text-[var(--sf-text-muted)]">
+                          No transactions recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      transactions.map((tx) => (
+                        <tr key={tx.id}>
+                          <td className="p-3 font-mono-num font-semibold">{tx.reference}</td>
+                          <td className="p-3">{tx.userEmail}</td>
+                          <td className="p-3">{tx.planId}</td>
+                          <td className="p-3 uppercase">{tx.paymentMethod.replace('_', ' ')}</td>
+                          <td className="p-3 font-mono-num">
+                            ${tx.amountUsd.toFixed(2)} ({tx.amountLocal.toLocaleString()} {tx.currency})
+                          </td>
+                          <td className="p-3 capitalize font-semibold">{tx.status}</td>
+                          <td className="p-3 text-right space-x-1">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await fetch(`/api/admin/transactions/${tx.id}`, {
+                                  method: 'PATCH',
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                    Authorization: `Bearer ${adminToken}`,
+                                  },
+                                  body: JSON.stringify({ status: 'refunded' }),
+                                });
+                                await loadAdminData(adminToken);
+                              }}
+                              className="rounded border border-[var(--sf-border)] px-2 py-1"
+                            >
+                              Refund
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'analytics' && overview && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
+                <h2 className="font-display text-lg font-bold">Title Performance</h2>
+                {overview.topTitles.map((item) => (
+                  <div key={item.id} className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span>{item.title}</span>
+                      <span className="font-mono-num">{item.views.toLocaleString()}</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[var(--sf-bg)] overflow-hidden">
+                      <div
+                        className="h-full bg-[#E50914]"
+                        style={{
+                          width: `${Math.min(100, Math.round((item.views / (overview.topTitles[0]?.views || 1)) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
+                <h2 className="font-display text-lg font-bold">Device Mix</h2>
+                {overview.deviceMix.map((d) => (
+                  <div
+                    key={d.platform}
+                    className="flex items-center justify-between rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] p-3 text-xs"
+                  >
+                    <span>{d.platform}</span>
+                    <span className="font-mono-num font-bold">{d.count} sessions</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'marketing' && (
+            <form
+              onSubmit={broadcastNotif}
+              className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4 max-w-xl"
+            >
+              <h2 className="font-display text-lg font-bold">Send Customer Notification</h2>
+              <div>
+                <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Notification Title</label>
+                <input
+                  type="text"
+                  required
+                  value={notifTitle}
+                  onChange={(e) => setNotifTitle(e.target.value)}
+                  placeholder="Weekend VJ Marathon"
+                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Message</label>
+                <textarea
+                  required
+                  rows={3}
+                  value={notifMsg}
+                  onChange={(e) => setNotifMsg(e.target.value)}
+                  placeholder="Watch new French & English releases now..."
+                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#E50914] px-5 py-2.5 text-sm font-semibold text-white"
+              >
+                Broadcast Notification
+              </button>
+            </form>
+          )}
+
+          {activeTab === 'settings' && (
+            <div className="space-y-6">
+              {/* Theme, Active Notifications & Subscription Deposit Contacts */}
+              <form
+                onSubmit={saveSettings}
+                className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4"
+              >
+                <h2 className="font-display text-lg font-bold flex items-center gap-2">
+                  <Palette className="w-5 h-5 text-[#E50914]" />
+                  <span>Theme, Notifications &amp; Deposit Contacts</span>
+                </h2>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Application Theme</label>
+                    <select
+                      value={themeVal}
+                      onChange={(e) => setThemeVal(e.target.value as ThemeId)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2.5 text-sm"
+                    >
+                      <option value="streamflix-red">StreamFlix Red Dark (Approved Default)</option>
+                      <option value="midnight-cinema">Midnight Cinema Blue</option>
+                      <option value="emerald-vault">Emerald Vault Dark</option>
+                      <option value="light-studio">Light Studio</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-end pb-2">
+                    <label className="inline-flex items-center gap-2.5 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={activeNotifVal}
+                        onChange={(e) => setActiveNotifVal(e.target.checked)}
+                        className="accent-[#E50914] w-4 h-4"
+                      />
+                      <span>Active Release Notifications Enabled</span>
+                    </label>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                      MTN Mobile Money Deposit Number
+                    </label>
+                    <input
+                      type="text"
+                      value={mtnNumber}
+                      onChange={(e) => setMtnNumber(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                      MTN Account Name
+                    </label>
+                    <input
+                      type="text"
+                      value={mtnName}
+                      onChange={(e) => setMtnName(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                      Airtel Money Deposit Number
+                    </label>
+                    <input
+                      type="text"
+                      value={airtelNumber}
+                      onChange={(e) => setAirtelNumber(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                      Airtel Account Name
+                    </label>
+                    <input
+                      type="text"
+                      value={airtelName}
+                      onChange={(e) => setAirtelName(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-5 py-2.5 text-sm font-semibold text-white"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Save Platform Settings</span>
+                </button>
+              </form>
+
+              {/* Change Admin Username & Password */}
+              <form
+                onSubmit={changeAdminCredentials}
+                className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4"
+              >
+                <h2 className="font-display text-lg font-bold">Change Admin Username &amp; Password</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Current Password</label>
+                    <input
+                      type="password"
+                      required
+                      value={currPass}
+                      onChange={(e) => setCurrPass(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">New Admin Username</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={3}
+                      value={newAdminUser}
+                      onChange={(e) => setNewAdminUser(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">New Admin Password</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={newAdminPass}
+                      onChange={(e) => setNewAdminPass(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] hover:border-[#E50914] px-4 py-2 text-xs font-semibold"
+                >
+                  Update Admin Credentials
+                </button>
+              </form>
+
+              {/* Live Support Chat Admin Inbox */}
+              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
+                <h2 className="font-display text-lg font-bold">Customer Support Live Chat Inbox</h2>
+                <div className="h-48 overflow-y-auto rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] p-3 space-y-2 text-xs">
+                  {chatMessages.map((m) => (
+                    <div key={m.id}>
+                      <strong className={m.senderRole === 'admin' ? 'text-[#22C55E]' : 'text-[#E50914]'}>
+                        {m.senderName}:
+                      </strong>{' '}
+                      <span>{m.text}</span>
+                    </div>
+                  ))}
+                </div>
+                <form onSubmit={sendAdminReply} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={adminChatReply}
+                    onChange={(e) => setAdminChatReply(e.target.value)}
+                    placeholder="Reply to customers as StreamFlix Admin..."
+                    className="flex-1 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#E50914] px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    Send Reply
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <PagePager current="admin" />
+    </div>
+  );
+};

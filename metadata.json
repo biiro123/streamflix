@@ -1,0 +1,6 @@
+{
+  "name": "StreamFlix",
+  "description": "StreamFlix — Bilingual French and English VJ Movie & Series Streaming and Offline Download Platform",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
