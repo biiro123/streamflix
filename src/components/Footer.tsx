@@ -10,7 +10,13 @@ export const Footer: React.FC = () => {
   const tiktokUrl = `https://www.tiktok.com/${settings.supportTiktok.startsWith('@') ? settings.supportTiktok : '@' + settings.supportTiktok}`;
   const instaUrl = `https://www.instagram.com/${settings.supportInstagram}`;
   const telegramUrl = `https://t.me/${settings.supportTelegram}`;
-  const facebookUrl = `https://www.facebook.com/${settings.supportFacebook}`;
+  const fbRaw = settings.supportFacebook.trim();
+  const facebookUrl =
+    fbRaw.startsWith('http://') || fbRaw.startsWith('https://')
+      ? fbRaw
+      : /\s/.test(fbRaw)
+      ? `https://www.facebook.com/search/top/?q=${encodeURIComponent(fbRaw)}`
+      : `https://www.facebook.com/${encodeURIComponent(fbRaw)}`;
   const twitterUrl = `https://x.com/${settings.supportTwitter.replace(/^@/, '')}`;
 
   return (
@@ -62,7 +68,7 @@ export const Footer: React.FC = () => {
                 Telegram
               </a>
               <a href={facebookUrl} target="_blank" rel="noopener noreferrer" className="hover:text-white">
-                Facebook
+                Facebook: {settings.supportFacebook}
               </a>
               <a href={twitterUrl} target="_blank" rel="noopener noreferrer" className="hover:text-white">
                 Twitter / X

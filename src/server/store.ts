@@ -87,7 +87,7 @@ const INITIAL_SETTINGS: AppSettings = {
   supportTiktok: '@biiroasadi2',
   supportInstagram: 'asadibiiro',
   supportTelegram: 'StreamFlixOfficial',
-  supportFacebook: 'StreamFlixAfrica',
+  supportFacebook: 'Biiro Asadi',
   supportTwitter: '@StreamFlixHQ',
 };
 
@@ -494,6 +494,13 @@ export function loadDb(): DatabaseSchema {
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as DatabaseSchema;
+    if (
+      parsed.settings &&
+      (!parsed.settings.supportFacebook || parsed.settings.supportFacebook === 'StreamFlixAfrica')
+    ) {
+      parsed.settings.supportFacebook = 'Biiro Asadi';
+      saveDb(parsed);
+    }
     cachedDb = parsed;
     return parsed;
   } catch {

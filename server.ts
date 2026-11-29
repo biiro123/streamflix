@@ -21,10 +21,53 @@ import type { PaymentMethod, PlanId, TitleItem } from './src/types';
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const SECRET_FILE = path.join(DATA_DIR, '.session-secret');
+
+function getSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(SECRET_FILE)) {
+      const existing = fs.readFileSync(SECRET_FILE, 'utf-8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SECRET_FILE, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = getSessionSecret();
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const UPLOAD_STAGING_DIR = path.resolve(DATA_DIR, 'upload-staging');
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+if (!fs.existsSync(UPLOAD_STAGING_DIR)) {
+  fs.mkdirSync(UPLOAD_STAGING_DIR, { recursive: true });
+}
+
+const ALLOWED_IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif', '.bmp', '.ico'];
+const ALLOWED_VIDEO_EXTS = ['.mp4', '.webm', '.mov', '.mkv', '.avi', '.m4v', '.3gp', '.ogv', '.ts', '.mpeg', '.mpg'];
+const ALLOWED_UPLOAD_EXTS = [...ALLOWED_IMAGE_EXTS, ...ALLOWED_VIDEO_EXTS];
+
+function decodeHeaderFilename(rawHeader: unknown): string {
+  const raw = String(rawHeader || 'upload.bin');
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function getSafeUploadExt(rawFilename: string): string {
+  const cleanBase = path.basename(rawFilename);
+  return path.extname(cleanBase).toLowerCase().replace(/[^.a-z0-9]/g, '');
 }
 
 interface TokenPayload {
@@ -766,17 +809,18 @@ async function startServer() {
     res.json({ titles: db.titles });
   });
 
-  // Upload poster or video file safely into /uploads/
+  // Upload poster or small video file safely into /uploads/
   app.post(
     '/api/admin/upload',
     requireAdmin,
     express.raw({ type: '*/*', limit: '60mb' }),
     (req: AuthedRequest, res) => {
-      const rawName = String(req.headers['x-filename'] || 'upload.bin');
-      const ext = path.extname(rawName).toLowerCase().replace(/[^.a-z0-9]/g, '');
-      const allowedExts = ['.jpg', '.jpeg', '.png', '.webp', '.mp4', '.webm', '.mov'];
-      if (!allowedExts.includes(ext)) {
-        return res.status(400).json({ error: 'Unsupported file format. Use JPG, PNG, WEBP, MP4, or WEBM.' });
+      const rawName = decodeHeaderFilename(req.headers['x-filename']);
+      const ext = getSafeUploadExt(rawName);
+      if (!ALLOWED_UPLOAD_EXTS.includes(ext)) {
+        return res.status(400).json({
+          error: `Unsupported file format (${ext || 'unknown'}). Allowed: JPG, PNG, WEBP, AVIF, GIF, MP4, WEBM, MOV, MKV, AVI, M4V.`,
+        });
       }
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
         return res.status(400).json({ error: 'Empty upload payload.' });
@@ -787,7 +831,104 @@ async function startServer() {
         return res.status(400).json({ error: 'Invalid upload path.' });
       }
       fs.writeFileSync(resolved, req.body);
-      res.status(201).json({ url: `/uploads/${fileName}`, sizeMb: Math.max(1, Math.round(req.body.length / (1024 * 1024))) });
+      res.status(201).json({
+        url: `/uploads/${fileName}`,
+        sizeMb: Math.max(1, Math.round(req.body.length / (1024 * 1024))),
+      });
+    }
+  );
+
+  // Chunked upload for large PC movies & high-res posters (bypasses 32MB proxy request limits)
+  app.post(
+    '/api/admin/upload/chunk',
+    requireAdmin,
+    express.raw({ type: '*/*', limit: '10mb' }),
+    (req: AuthedRequest, res) => {
+      const uploadId = String(req.headers['x-upload-id'] || '');
+      const chunkIndex = Number(req.headers['x-chunk-index']);
+      const totalChunks = Number(req.headers['x-total-chunks']);
+      const rawName = decodeHeaderFilename(req.headers['x-filename']);
+      const ext = getSafeUploadExt(rawName);
+
+      if (!/^[a-zA-Z0-9_-]{8,64}$/.test(uploadId)) {
+        return res.status(400).json({ error: 'Invalid upload session ID.' });
+      }
+      if (
+        !Number.isInteger(chunkIndex) ||
+        !Number.isInteger(totalChunks) ||
+        totalChunks < 1 ||
+        totalChunks > 2000 ||
+        chunkIndex < 0 ||
+        chunkIndex >= totalChunks
+      ) {
+        return res.status(400).json({ error: 'Invalid chunk index or total chunk count.' });
+      }
+      if (!ALLOWED_UPLOAD_EXTS.includes(ext)) {
+        return res.status(400).json({
+          error: `Unsupported file format (${ext || 'unknown'}). Allowed: JPG, PNG, WEBP, AVIF, GIF, MP4, WEBM, MOV, MKV, AVI, M4V.`,
+        });
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({ error: 'Empty chunk payload.' });
+      }
+
+      if (!fs.existsSync(UPLOAD_STAGING_DIR)) {
+        fs.mkdirSync(UPLOAD_STAGING_DIR, { recursive: true });
+      }
+      const chunkPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${chunkIndex}.chunk`);
+      if (!chunkPath.startsWith(UPLOAD_STAGING_DIR + path.sep)) {
+        return res.status(400).json({ error: 'Invalid staging path.' });
+      }
+      fs.writeFileSync(chunkPath, req.body);
+
+      if (chunkIndex < totalChunks - 1) {
+        return res.status(200).json({ complete: false, chunkIndex });
+      }
+
+      // Final chunk received: assemble all chunks cleanly into /uploads/
+      const finalFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+      const finalResolved = path.resolve(UPLOADS_DIR, finalFileName);
+      if (!finalResolved.startsWith(UPLOADS_DIR + path.sep)) {
+        return res.status(400).json({ error: 'Invalid upload destination path.' });
+      }
+
+      let totalBytes = 0;
+      const fd = fs.openSync(finalResolved, 'w');
+      try {
+        for (let i = 0; i < totalChunks; i++) {
+          const partPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${i}.chunk`);
+          if (!partPath.startsWith(UPLOAD_STAGING_DIR + path.sep) || !fs.existsSync(partPath)) {
+            fs.closeSync(fd);
+            if (fs.existsSync(finalResolved)) fs.unlinkSync(finalResolved);
+            return res.status(400).json({ error: `Missing chunk ${i + 1} of ${totalChunks}. Please retry upload.` });
+          }
+          const partBuf = fs.readFileSync(partPath);
+          fs.writeSync(fd, partBuf);
+          totalBytes += partBuf.length;
+        }
+      } finally {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // already closed on error path
+        }
+        for (let i = 0; i < totalChunks; i++) {
+          const partPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${i}.chunk`);
+          if (partPath.startsWith(UPLOAD_STAGING_DIR + path.sep) && fs.existsSync(partPath)) {
+            try {
+              fs.unlinkSync(partPath);
+            } catch {
+              // ignore cleanup failure
+            }
+          }
+        }
+      }
+
+      res.status(201).json({
+        complete: true,
+        url: `/uploads/${finalFileName}`,
+        sizeMb: Math.max(1, Math.round(totalBytes / (1024 * 1024))),
+      });
     }
   );
 
@@ -1060,6 +1201,11 @@ async function startServer() {
     if (typeof b.airtelMoneyNumber === 'string' && b.airtelMoneyNumber.trim()) db.settings.airtelMoneyNumber = b.airtelMoneyNumber.trim();
     if (typeof b.airtelAccountName === 'string' && b.airtelAccountName.trim()) db.settings.airtelAccountName = b.airtelAccountName.trim();
     if (typeof b.cardGatewayLabel === 'string' && b.cardGatewayLabel.trim()) db.settings.cardGatewayLabel = b.cardGatewayLabel.trim();
+    if (typeof b.supportFacebook === 'string' && b.supportFacebook.trim()) db.settings.supportFacebook = b.supportFacebook.trim();
+    if (typeof b.supportWhatsapp === 'string' && b.supportWhatsapp.trim()) db.settings.supportWhatsapp = b.supportWhatsapp.trim();
+    if (typeof b.supportEmail === 'string' && b.supportEmail.trim()) db.settings.supportEmail = b.supportEmail.trim();
+    if (typeof b.supportTiktok === 'string' && b.supportTiktok.trim()) db.settings.supportTiktok = b.supportTiktok.trim();
+    if (typeof b.supportInstagram === 'string' && b.supportInstagram.trim()) db.settings.supportInstagram = b.supportInstagram.trim();
 
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,

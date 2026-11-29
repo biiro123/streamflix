@@ -77,7 +77,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   supportTiktok: '@biiroasadi2',
   supportInstagram: 'asadibiiro',
   supportTelegram: 'StreamFlixOfficial',
-  supportFacebook: 'StreamFlixAfrica',
+  supportFacebook: 'Biiro Asadi',
   supportTwitter: '@StreamFlixHQ',
 };
 

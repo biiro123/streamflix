@@ -83,10 +83,14 @@ export const AdminDashboardView: React.FC = () => {
   const [formSynopsis, setFormSynopsis] = useState('');
   const [formPosterUrl, setFormPosterUrl] = useState('/src/assets/images/poster_crime_shadow_1795980292484.jpg');
   const [formVideoUrl, setFormVideoUrl] = useState('');
+  const [formSizeMb, setFormSizeMb] = useState(750);
   const [formIsFree, setFormIsFree] = useState(false);
   const [formIsFeatured, setFormIsFeatured] = useState(false);
   const [formStatus, setFormStatus] = useState<TitleItem['status']>('published');
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadingTarget, setUploadingTarget] = useState<'poster' | 'video' | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Settings form
   const [themeVal, setThemeVal] = useState<ThemeId>(settings.theme);
@@ -96,6 +100,7 @@ export const AdminDashboardView: React.FC = () => {
   const [airtelNumber, setAirtelNumber] = useState(settings.airtelMoneyNumber);
   const [airtelName, setAirtelName] = useState(settings.airtelAccountName);
   const [cardLabel, setCardLabel] = useState(settings.cardGatewayLabel);
+  const [supportFacebookVal, setSupportFacebookVal] = useState(settings.supportFacebook);
 
   // Change admin credentials
   const [currPass, setCurrPass] = useState('');
@@ -163,6 +168,7 @@ export const AdminDashboardView: React.FC = () => {
     setAirtelNumber(settings.airtelMoneyNumber);
     setAirtelName(settings.airtelAccountName);
     setCardLabel(settings.cardGatewayLabel);
+    setSupportFacebookVal(settings.supportFacebook);
   }, [settings]);
 
   const handleAdminAuth = async (e: React.FormEvent) => {
@@ -185,29 +191,101 @@ export const AdminDashboardView: React.FC = () => {
     showToast(`Signed in as Admin: ${data.username}`);
   };
 
-  const handleFileUpload = async (file: File, target: 'poster' | 'video') => {
-    if (!adminToken) return;
-    setUploadingFile(true);
+  const parseSafeJson = async (res: Response) => {
+    const text = await res.text();
     try {
-      const res = await fetch('/api/admin/upload', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${adminToken}`,
-          'x-filename': file.name,
-          'Content-Type': 'application/octet-stream',
-        },
-        body: file,
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast(data.error || 'Upload failed');
-        return;
+      return JSON.parse(text);
+    } catch {
+      return { error: res.statusText || `HTTP ${res.status} upload error` };
+    }
+  };
+
+  const handleFileUpload = async (file: File, target: 'poster' | 'video') => {
+    if (!adminToken) {
+      setUploadError('Admin session required. Please sign in again.');
+      return;
+    }
+    setUploadError(null);
+    setUploadingFile(true);
+    setUploadingTarget(target);
+    setUploadProgress(5);
+
+    const encodedName = encodeURIComponent(file.name);
+    const CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB chunks to stay well under proxy body limits
+
+    try {
+      let data: { url?: string; sizeMb?: number; error?: string } = {};
+
+      if (file.size <= 4 * 1024 * 1024) {
+        const res = await fetch('/api/admin/upload', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'x-filename': encodedName,
+            'Content-Type': 'application/octet-stream',
+          },
+          body: file,
+        });
+        data = await parseSafeJson(res);
+        if (res.status === 401) {
+          setAdminAuth(null, null);
+          throw new Error('Admin session expired. Please sign in again.');
+        }
+        if (!res.ok) {
+          throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
+        }
+        setUploadProgress(100);
+      } else {
+        const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+        const uploadId = `sf_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * CHUNK_SIZE;
+          const end = Math.min(file.size, start + CHUNK_SIZE);
+          const chunkBlob = file.slice(start, end);
+
+          const res = await fetch('/api/admin/upload/chunk', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${adminToken}`,
+              'x-upload-id': uploadId,
+              'x-chunk-index': String(i),
+              'x-total-chunks': String(totalChunks),
+              'x-filename': encodedName,
+              'Content-Type': 'application/octet-stream',
+            },
+            body: chunkBlob,
+          });
+          data = await parseSafeJson(res);
+          if (res.status === 401) {
+            setAdminAuth(null, null);
+            throw new Error('Admin session expired. Please sign in again.');
+          }
+          if (!res.ok) {
+            throw new Error(data.error || `Chunk ${i + 1}/${totalChunks} failed (HTTP ${res.status})`);
+          }
+          setUploadProgress(Math.round(((i + 1) / totalChunks) * 100));
+        }
       }
-      if (target === 'poster') setFormPosterUrl(data.url);
-      else setFormVideoUrl(data.url);
-      showToast(`Uploaded ${file.name} (${data.sizeMb} MB)`);
+
+      if (!data.url) {
+        throw new Error('Server did not return uploaded file URL.');
+      }
+
+      if (target === 'poster') {
+        setFormPosterUrl(data.url);
+      } else {
+        setFormVideoUrl(data.url);
+        if (data.sizeMb) setFormSizeMb(data.sizeMb);
+      }
+      showToast(`Uploaded ${file.name} (${data.sizeMb || 1} MB)`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to upload file from your PC.';
+      setUploadError(msg);
+      showToast(msg);
     } finally {
       setUploadingFile(false);
+      setUploadingTarget(null);
     }
   };
 
@@ -223,9 +301,12 @@ export const AdminDashboardView: React.FC = () => {
     setFormSynopsis('');
     setFormPosterUrl('/src/assets/images/poster_crime_shadow_1795980292484.jpg');
     setFormVideoUrl('');
+    setFormSizeMb(750);
     setFormIsFree(false);
     setFormIsFeatured(false);
     setFormStatus('published');
+    setUploadError(null);
+    setUploadProgress(0);
   };
 
   const startEditTitle = (item: TitleItem) => {
@@ -240,9 +321,11 @@ export const AdminDashboardView: React.FC = () => {
     setFormSynopsis(item.synopsis);
     setFormPosterUrl(item.posterUrl);
     setFormVideoUrl(item.videoUrl);
+    setFormSizeMb(item.sizeMb || 750);
     setFormIsFree(item.isFree);
     setFormIsFeatured(item.isFeatured);
     setFormStatus(item.status);
+    setUploadError(null);
     setActiveTab('content');
   };
 
@@ -261,6 +344,7 @@ export const AdminDashboardView: React.FC = () => {
       posterUrl: formPosterUrl,
       backdropUrl: formPosterUrl,
       videoUrl: formVideoUrl,
+      sizeMb: formSizeMb,
       isFree: formIsFree,
       isFeatured: formIsFeatured,
       status: formStatus,
@@ -349,6 +433,7 @@ export const AdminDashboardView: React.FC = () => {
         airtelMoneyNumber: airtelNumber,
         airtelAccountName: airtelName,
         cardGatewayLabel: cardLabel,
+        supportFacebook: supportFacebookVal,
       }),
     });
     if (res.ok) {
@@ -761,7 +846,7 @@ export const AdminDashboardView: React.FC = () => {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <label className="block text-xs text-[var(--sf-text-muted)]">
-                      High-Res Poster (Upload Image or Paste URL)
+                      High-Res Poster (Upload from PC or Paste URL)
                     </label>
                     <div className="flex gap-2">
                       <input
@@ -772,48 +857,90 @@ export const AdminDashboardView: React.FC = () => {
                       />
                       <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-xs font-semibold cursor-pointer hover:border-[#E50914]">
                         <Upload className="w-3.5 h-3.5" />
-                        <span>Poster</span>
+                        <span>{uploadingTarget === 'poster' ? `${uploadProgress}%` : 'Poster'}</span>
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/*,.jpg,.jpeg,.png,.webp,.avif,.gif,.bmp"
                           className="hidden"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
+                            e.target.value = '';
                             if (f) handleFileUpload(f, 'poster');
                           }}
                         />
                       </label>
                     </div>
+                    {formPosterUrl && (
+                      <div className="flex items-center gap-2.5 pt-1">
+                        <img
+                          src={formPosterUrl}
+                          alt="Poster preview"
+                          className="h-14 w-10 rounded object-cover border border-[var(--sf-border)] bg-[var(--sf-bg)]"
+                        />
+                        <span className="text-[11px] text-[var(--sf-text-muted)] truncate">
+                          Poster ready: {formPosterUrl}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-2">
                     <label className="block text-xs text-[var(--sf-text-muted)]">
-                      Video File (.mp4 / .webm) or Stream URL
+                      Movie Video File from PC (.mp4, .webm, .mov, .mkv, .avi) or Stream URL
                     </label>
                     <div className="flex gap-2">
                       <input
                         type="text"
                         value={formVideoUrl}
                         onChange={(e) => setFormVideoUrl(e.target.value)}
-                        placeholder="Optional MP4/WebM URL or upload"
+                        placeholder="Upload from PC or paste stream URL"
                         className="flex-1 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-xs"
                       />
                       <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-xs font-semibold cursor-pointer hover:border-[#E50914]">
                         <Upload className="w-3.5 h-3.5" />
-                        <span>Video</span>
+                        <span>{uploadingTarget === 'video' ? `${uploadProgress}%` : 'Video'}</span>
                         <input
                           type="file"
-                          accept="video/mp4,video/webm"
+                          accept="video/*,.mp4,.webm,.mov,.mkv,.avi,.m4v,.3gp,.mpeg,.mpg,.ts,.ogv"
                           className="hidden"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
+                            e.target.value = '';
                             if (f) handleFileUpload(f, 'video');
                           }}
                         />
                       </label>
                     </div>
+                    {formVideoUrl && (
+                      <div className="text-[11px] text-[#22C55E] truncate">
+                        Video attached ({formSizeMb} MB): {formVideoUrl}
+                      </div>
+                    )}
                   </div>
                 </div>
+
+                {uploadingFile && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[var(--sf-text-muted)]">
+                        Uploading {uploadingTarget === 'poster' ? 'poster image' : 'movie video'} from PC...
+                      </span>
+                      <span className="font-mono-num font-semibold">{uploadProgress}%</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-[var(--sf-bg)] overflow-hidden border border-[var(--sf-border)]">
+                      <div
+                        className="h-full bg-[#E50914] transition-all duration-200"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {uploadError && (
+                  <div className="rounded-lg border border-[#E50914]/50 bg-[#E50914]/10 px-3 py-2 text-xs text-white">
+                    Upload error: {uploadError}
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-5 text-xs">
                   <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -839,10 +966,10 @@ export const AdminDashboardView: React.FC = () => {
                 <button
                   type="submit"
                   disabled={uploadingFile}
-                  className="rounded-lg bg-[#E50914] hover:bg-[#f41824] px-5 py-2.5 text-sm font-semibold text-white min-h-[42px]"
+                  className="rounded-lg bg-[#E50914] hover:bg-[#f41824] disabled:opacity-60 px-5 py-2.5 text-sm font-semibold text-white min-h-[42px]"
                 >
                   {uploadingFile
-                    ? 'Uploading media...'
+                    ? `Uploading ${uploadingTarget || 'media'} (${uploadProgress}%)...`
                     : editingTitleId
                     ? 'Save Movie Changes'
                     : 'Upload & Publish Title'}
@@ -1256,6 +1383,18 @@ export const AdminDashboardView: React.FC = () => {
                       type="text"
                       value={airtelName}
                       onChange={(e) => setAirtelName(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                      Facebook Page Name or Profile URL
+                    </label>
+                    <input
+                      type="text"
+                      value={supportFacebookVal}
+                      onChange={(e) => setSupportFacebookVal(e.target.value)}
+                      placeholder="Biiro Asadi or https://www.facebook.com/..."
                       className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
                     />
                   </div>

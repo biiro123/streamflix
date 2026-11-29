@@ -61,7 +61,13 @@ export const HelpView: React.FC = () => {
   const tiktokUrl = `https://www.tiktok.com/${settings.supportTiktok.startsWith('@') ? settings.supportTiktok : '@' + settings.supportTiktok}`;
   const instaUrl = `https://www.instagram.com/${settings.supportInstagram}`;
   const telegramUrl = `https://t.me/${settings.supportTelegram}`;
-  const facebookUrl = `https://www.facebook.com/${settings.supportFacebook}`;
+  const fbRaw = settings.supportFacebook.trim();
+  const facebookUrl =
+    fbRaw.startsWith('http://') || fbRaw.startsWith('https://')
+      ? fbRaw
+      : /\s/.test(fbRaw)
+      ? `https://www.facebook.com/search/top/?q=${encodeURIComponent(fbRaw)}`
+      : `https://www.facebook.com/${encodeURIComponent(fbRaw)}`;
   const twitterUrl = `https://x.com/${settings.supportTwitter.replace(/^@/, '')}`;
 
   return (
