@@ -335,7 +335,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Trigger file download cleanly
         const a = document.createElement('a');
         a.href = data.downloadUrl;
-        a.download = `${title.title}.sfx`;
+        if (data.downloadFilename) {
+          a.download = data.downloadFilename;
+        }
         document.body.appendChild(a);
         a.click();
         a.remove();

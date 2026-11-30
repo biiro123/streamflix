@@ -1,10 +1,14 @@
+import { execFile } from 'child_process';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express, { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
+
+const execFileAsync = promisify(execFile);
 import {
   hashPassword,
   isSubscriptionActive,
@@ -68,6 +72,137 @@ function decodeHeaderFilename(rawHeader: unknown): string {
 function getSafeUploadExt(rawFilename: string): string {
   const cleanBase = path.basename(rawFilename);
   return path.extname(cleanBase).toLowerCase().replace(/[^.a-z0-9]/g, '');
+}
+
+async function normalizeUploadedVideo(
+  resolvedPath: string,
+  ext: string
+): Promise<{ fileName: string; sizeMb: number; convertedToMp4: boolean }> {
+  const origName = path.basename(resolvedPath);
+  const origSize = fs.statSync(resolvedPath).size;
+  const toMb = (bytes: number) => Math.max(1, Math.round(bytes / (1024 * 1024)));
+
+  if (!ALLOWED_VIDEO_EXTS.includes(ext)) {
+    return { fileName: origName, sizeMb: toMb(origSize), convertedToMp4: false };
+  }
+
+  let vcodec = '';
+  let acodec = '';
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      ['-v', 'quiet', '-print_format', 'json', '-show_streams', resolvedPath],
+      { timeout: 15000 }
+    );
+    const info = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string; codec_name?: string }> };
+    const vStream = info.streams?.find((s) => s.codec_type === 'video');
+    const aStream = info.streams?.find((s) => s.codec_type === 'audio');
+    vcodec = vStream?.codec_name || '';
+    acodec = aStream?.codec_name || '';
+  } catch {
+    return { fileName: origName, sizeMb: toMb(origSize), convertedToMp4: false };
+  }
+
+  const baseNoExt = origName.replace(/\.[^.]+$/, '');
+  const targetMp4Name = `${baseNoExt}.mp4`;
+  const targetMp4Path = path.resolve(UPLOADS_DIR, `${baseNoExt}.web.mp4`);
+  const finalMp4Path = path.resolve(UPLOADS_DIR, targetMp4Name);
+
+  const isWebReadyAudio = !acodec || acodec === 'aac' || acodec === 'mp3';
+  const isFastCopyCandidate = vcodec === 'h264' && isWebReadyAudio;
+
+  try {
+    if (isFastCopyCandidate) {
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-i', resolvedPath, '-c', 'copy', '-movflags', '+faststart', targetMp4Path],
+        { timeout: 120000 }
+      );
+    } else if (vcodec === 'h264') {
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-i', resolvedPath, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', targetMp4Path],
+        { timeout: 180000 }
+      );
+    } else {
+      await execFileAsync(
+        'ffmpeg',
+        [
+          '-y',
+          '-i',
+          resolvedPath,
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '23',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-movflags',
+          '+faststart',
+          targetMp4Path,
+        ],
+        { timeout: 300000 }
+      );
+    }
+
+    if (fs.existsSync(targetMp4Path) && fs.statSync(targetMp4Path).size > 0) {
+      if (fs.existsSync(resolvedPath)) fs.unlinkSync(resolvedPath);
+      fs.renameSync(targetMp4Path, finalMp4Path);
+      const newSize = fs.statSync(finalMp4Path).size;
+      return {
+        fileName: targetMp4Name,
+        sizeMb: toMb(newSize),
+        convertedToMp4: ext !== '.mp4' || !isFastCopyCandidate,
+      };
+    }
+  } catch {
+    if (fs.existsSync(targetMp4Path)) {
+      try {
+        fs.unlinkSync(targetMp4Path);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+
+  return { fileName: origName, sizeMb: toMb(origSize), convertedToMp4: false };
+}
+
+function resolveDownloadSource(
+  title: TitleItem,
+  seasonNumber?: number
+): { kind: 'local'; filePath: string; filename: string } | { kind: 'external'; url: string; filename: string } | null {
+  const safeTitle = title.title.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || 'StreamFlix_Video';
+  const seasonObj =
+    seasonNumber && title.seasons
+      ? title.seasons.find((s) => s.seasonNumber === Number(seasonNumber))
+      : title.seasons?.[0];
+  const candidateUrl = (title.videoUrl || seasonObj?.episodes?.[0]?.videoUrl || '').trim();
+  if (!candidateUrl) return null;
+
+  if (candidateUrl.startsWith('/uploads/')) {
+    const safeName = path.basename(candidateUrl);
+    const resolved = path.resolve(UPLOADS_DIR, safeName);
+    if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
+      const ext = path.extname(safeName) || '.mp4';
+      const suffix = seasonNumber ? `_Season_${seasonNumber}` : '';
+      return { kind: 'local', filePath: resolved, filename: `${safeTitle}${suffix}${ext}` };
+    }
+    return null;
+  }
+
+  if (candidateUrl.startsWith('http://') || candidateUrl.startsWith('https://')) {
+    const suffix = seasonNumber ? `_Season_${seasonNumber}` : '';
+    return { kind: 'external', url: candidateUrl, filename: `${safeTitle}${suffix}.mp4` };
+  }
+
+  return null;
 }
 
 interface TokenPayload {
@@ -485,11 +620,21 @@ async function startServer() {
     const title = db.titles.find((t) => t.id === titleId);
     if (!title) return res.status(404).json({ error: 'Title not found' });
 
+    const source = resolveDownloadSource(title, seasonNumber ? Number(seasonNumber) : undefined);
+    if (!source) {
+      return res.status(404).json({
+        error: 'No MP4 video file has been uploaded for this title yet. Upload an MP4 in Admin Console.',
+      });
+    }
+
     const payload = verifyToken(extractBearer(req));
+    const downloadUrl = `/api/downloads/file/${encodeURIComponent(title.id)}${seasonNumber ? `?season=${seasonNumber}` : ''}`;
+
     if (title.isFree && !payload) {
       return res.json({
         allowed: true,
-        downloadUrl: `/api/downloads/file/${encodeURIComponent(title.id)}${seasonNumber ? `?season=${seasonNumber}` : ''}`,
+        downloadUrl,
+        downloadFilename: source.filename,
       });
     }
     if (!payload || payload.role !== 'user') {
@@ -542,7 +687,8 @@ async function startServer() {
       allowed: true,
       entry,
       user: sanitizeUser(user),
-      downloadUrl: `/api/downloads/file/${encodeURIComponent(title.id)}${seasonNumber ? `?season=${seasonNumber}` : ''}`,
+      downloadUrl,
+      downloadFilename: source.filename,
     });
   });
 
@@ -551,36 +697,17 @@ async function startServer() {
     const title = db.titles.find((t) => t.id === req.params.id);
     if (!title) return res.status(404).send('Title not found');
 
-    // If title has a local uploaded video file in /uploads, serve that file directly as download
-    if (title.videoUrl && title.videoUrl.startsWith('/uploads/')) {
-      const safeName = path.basename(title.videoUrl);
-      const resolved = path.resolve(UPLOADS_DIR, safeName);
-      if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
-        return res.download(resolved, `${title.title.replace(/[^a-z0-9]/gi, '_')}${path.extname(safeName)}`);
-      }
+    const seasonNum = req.query.season ? Number(req.query.season) : undefined;
+    const source = resolveDownloadSource(title, seasonNum);
+    if (!source) {
+      return res.status(404).send('No MP4 video file uploaded for this title yet.');
     }
 
-    // Otherwise serve a StreamFlix packaged offline manifest / sample container
-    const seasonSuffix = req.query.season ? `_Season_${req.query.season}` : '';
-    const filename = `${title.title.replace(/[^a-z0-9]/gi, '_')}${seasonSuffix}_StreamFlix.sfx`;
-    const payload = JSON.stringify(
-      {
-        provider: 'StreamFlix Encrypted Offline Package',
-        titleId: title.id,
-        title: title.title,
-        vj: title.vjName,
-        year: title.year,
-        subtitles: title.subtitles,
-        season: req.query.season || null,
-        drm: 'MediaCage Offline Entitlement Token',
-        issuedAt: new Date().toISOString(),
-      },
-      null,
-      2
-    );
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.send(payload);
+    if (source.kind === 'local') {
+      return res.download(source.filePath, source.filename);
+    }
+
+    return res.redirect(source.url);
   });
 
   // Movie Requests
@@ -814,7 +941,7 @@ async function startServer() {
     '/api/admin/upload',
     requireAdmin,
     express.raw({ type: '*/*', limit: '60mb' }),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const rawName = decodeHeaderFilename(req.query.filename || req.headers['x-filename']);
       const ext = getSafeUploadExt(rawName);
       if (!ALLOWED_UPLOAD_EXTS.includes(ext)) {
@@ -831,9 +958,11 @@ async function startServer() {
         return res.status(400).json({ error: 'Invalid upload path.' });
       }
       fs.writeFileSync(resolved, req.body);
+      const normalized = await normalizeUploadedVideo(resolved, ext);
       res.status(201).json({
-        url: `/uploads/${fileName}`,
-        sizeMb: Math.max(1, Math.round(req.body.length / (1024 * 1024))),
+        url: `/uploads/${normalized.fileName}`,
+        sizeMb: normalized.sizeMb,
+        convertedToMp4: normalized.convertedToMp4,
       });
     }
   );
@@ -843,7 +972,7 @@ async function startServer() {
     '/api/admin/upload/chunk',
     requireAdmin,
     express.raw({ type: '*/*', limit: '10mb' }),
-    (req: AuthedRequest, res) => {
+    async (req: AuthedRequest, res) => {
       const uploadId = String(req.query.uploadId || req.headers['x-upload-id'] || '');
       const chunkIndex = Number(req.query.chunkIndex ?? req.headers['x-chunk-index']);
       const totalChunks = Number(req.query.totalChunks ?? req.headers['x-total-chunks']);
@@ -938,10 +1067,12 @@ async function startServer() {
         }
       }
 
+      const normalized = await normalizeUploadedVideo(finalResolved, ext);
       res.status(201).json({
         complete: true,
-        url: `/uploads/${finalFileName}`,
-        sizeMb: Math.max(1, Math.round(totalBytes / (1024 * 1024))),
+        url: `/uploads/${normalized.fileName}`,
+        sizeMb: normalized.sizeMb,
+        convertedToMp4: normalized.convertedToMp4,
       });
     }
   );
@@ -1055,6 +1186,7 @@ async function startServer() {
     if (typeof b.posterUrl === 'string' && b.posterUrl.trim()) title.posterUrl = b.posterUrl.trim();
     if (typeof b.backdropUrl === 'string' && b.backdropUrl.trim()) title.backdropUrl = b.backdropUrl.trim();
     if (typeof b.videoUrl === 'string') title.videoUrl = b.videoUrl.trim();
+    if (b.sizeMb !== undefined && Number(b.sizeMb) > 0) title.sizeMb = Number(b.sizeMb);
     if (typeof b.isFree === 'boolean') title.isFree = b.isFree;
     if (typeof b.isFeatured === 'boolean') title.isFeatured = b.isFeatured;
     if (typeof b.status === 'string') title.status = b.status as TitleItem['status'];

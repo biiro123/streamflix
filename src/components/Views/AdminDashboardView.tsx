@@ -381,7 +381,25 @@ export const AdminDashboardView: React.FC = () => {
         setFormVideoUrl(resultData.url);
         if (resultData.sizeMb) setFormSizeMb(resultData.sizeMb);
       }
-      showToast(`Uploaded ${file.name} (${resultData.sizeMb || 1} MB)`);
+
+      // If editing an existing title, immediately attach the uploaded file to that title too
+      if (editingTitleId) {
+        const patchBody =
+          target === 'poster'
+            ? { posterUrl: resultData.url, backdropUrl: resultData.url }
+            : { videoUrl: resultData.url, sizeMb: resultData.sizeMb || formSizeMb };
+        await fetch(`/api/admin/titles/${editingTitleId}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(patchBody),
+        });
+        await Promise.all([loadAdminData(adminToken), refreshCatalog()]);
+      }
+
+      showToast(`Uploaded & ready (${resultData.sizeMb || 1} MB MP4): ${file.name}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to upload file from your PC.';
       setUploadError(msg);
@@ -437,6 +455,14 @@ export const AdminDashboardView: React.FC = () => {
   const saveMovieOrSeries = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminToken) return;
+    if (formType === 'movie' && !formVideoUrl.trim()) {
+      setUploadError(
+        'Please upload a movie video file from your PC (click the Video button above) or paste a video URL before publishing.'
+      );
+      showToast('Upload your movie video file first before publishing.');
+      return;
+    }
+    setUploadError(null);
     const payload = {
       title: formTitle,
       titleFr: formTitleFr || formTitle,
@@ -1100,6 +1126,7 @@ export const AdminDashboardView: React.FC = () => {
                       <th className="p-3">Type</th>
                       <th className="p-3">VJ</th>
                       <th className="p-3">Year</th>
+                      <th className="p-3">Video File</th>
                       <th className="p-3">Access</th>
                       <th className="p-3">Status</th>
                       <th className="p-3 text-right">Actions</th>
@@ -1112,6 +1139,13 @@ export const AdminDashboardView: React.FC = () => {
                         <td className="p-3 uppercase text-[var(--sf-text-muted)]">{item.type}</td>
                         <td className="p-3">{item.vjName}</td>
                         <td className="p-3 font-mono-num">{item.year}</td>
+                        <td className="p-3">
+                          {item.videoUrl ? (
+                            <span className="text-[#22C55E] font-semibold">MP4 Ready ({item.sizeMb} MB)</span>
+                          ) : (
+                            <span className="text-[#F59E0B]">No Video Uploaded</span>
+                          )}
+                        </td>
                         <td className="p-3">
                           <span className={item.isFree ? 'text-[#22C55E]' : 'text-[var(--sf-text-muted)]'}>
                             {item.isFree ? 'Free' : 'Paid'}

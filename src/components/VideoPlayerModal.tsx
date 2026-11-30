@@ -27,6 +27,8 @@ export const VideoPlayerModal: React.FC = () => {
   const [isPlaying, setIsPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const durationSec = 140; // Demo timeline for procedural canvas stream when no MP4 uploaded
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -100,6 +102,8 @@ export const VideoPlayerModal: React.FC = () => {
     if (!playingContext) return;
     setCurrentTime(0);
     setIsPlaying(true);
+    setVideoError(null);
+    setAutoplayBlocked(false);
     requestAuthorization();
 
     const heartbeat = setInterval(() => {
@@ -297,14 +301,57 @@ export const VideoPlayerModal: React.FC = () => {
         ) : (
           <div className="relative bg-black">
             {hasRealVideoFile ? (
-              <video
-                ref={videoRef}
-                src={videoSrc}
-                controls
-                autoPlay
-                muted={muted}
-                className="w-full aspect-video max-h-[68vh] bg-black"
-              />
+              <div className="relative w-full aspect-video max-h-[68vh] bg-black flex items-center justify-center">
+                <video
+                  key={videoSrc}
+                  ref={videoRef}
+                  src={videoSrc}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="metadata"
+                  muted={muted}
+                  onCanPlay={() => {
+                    const el = videoRef.current;
+                    if (el && el.paused) {
+                      el.play().catch(() => setAutoplayBlocked(true));
+                    }
+                  }}
+                  onPlay={() => setAutoplayBlocked(false)}
+                  onError={() => {
+                    setVideoError(
+                      'This video cannot play inline in your browser or the file is unavailable. Download the MP4 below to play it directly on your device.'
+                    );
+                  }}
+                  className="w-full h-full object-contain bg-black"
+                />
+                {autoplayBlocked && !videoError && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      videoRef.current?.play().then(() => setAutoplayBlocked(false)).catch(() => {});
+                    }}
+                    className="absolute inset-0 m-auto h-14 w-44 rounded-full bg-[#E50914] hover:bg-[#f41824] text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-xl"
+                  >
+                    <Play className="w-5 h-5 fill-current" />
+                    <span>Tap to Play</span>
+                  </button>
+                )}
+                {videoError && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/90 p-6 text-center space-y-4">
+                    <AlertTriangle className="w-8 h-8 text-[#F59E0B]" />
+                    <p className="text-sm text-[#E2E2E2] max-w-md">{videoError}</p>
+                    <button
+                      type="button"
+                      onClick={() => triggerDownload(title, seasonNumber)}
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-5 py-2.5 text-sm font-semibold text-white"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download Video File</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="relative aspect-video max-h-[68vh] w-full overflow-hidden">
                 <canvas ref={canvasRef} width={1280} height={720} className="w-full h-full object-cover" />
