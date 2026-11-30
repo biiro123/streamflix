@@ -92,7 +92,7 @@ export const AdminDashboardView: React.FC = () => {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadDetail, setUploadDetail] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const activeXhrRef = useRef<XMLHttpRequest | null>(null);
+  const activeXhrsRef = useRef<Set<XMLHttpRequest>>(new Set());
   const uploadCancelledRef = useRef(false);
 
   // Settings form
@@ -204,9 +204,9 @@ export const AdminDashboardView: React.FC = () => {
   ): Promise<{ status: number; data: { url?: string; sizeMb?: number; error?: string } }> => {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      activeXhrRef.current = xhr;
+      activeXhrsRef.current.add(xhr);
       xhr.open('POST', url, true);
-      xhr.timeout = 90000;
+      xhr.timeout = 120000;
       for (const [k, v] of Object.entries(headers)) {
         xhr.setRequestHeader(k, v);
       }
@@ -217,8 +217,12 @@ export const AdminDashboardView: React.FC = () => {
         }
       };
 
+      const cleanup = () => {
+        activeXhrsRef.current.delete(xhr);
+      };
+
       xhr.onload = () => {
-        activeXhrRef.current = null;
+        cleanup();
         let data: { url?: string; sizeMb?: number; error?: string } = {};
         try {
           data = JSON.parse(xhr.responseText || '{}');
@@ -229,17 +233,17 @@ export const AdminDashboardView: React.FC = () => {
       };
 
       xhr.onerror = () => {
-        activeXhrRef.current = null;
+        cleanup();
         reject(new Error('Network error during upload. Check your connection.'));
       };
 
       xhr.ontimeout = () => {
-        activeXhrRef.current = null;
+        cleanup();
         reject(new Error('Upload request timed out.'));
       };
 
       xhr.onabort = () => {
-        activeXhrRef.current = null;
+        cleanup();
         reject(new Error('Upload cancelled.'));
       };
 
@@ -249,7 +253,10 @@ export const AdminDashboardView: React.FC = () => {
 
   const cancelActiveUpload = () => {
     uploadCancelledRef.current = true;
-    activeXhrRef.current?.abort();
+    for (const xhr of Array.from(activeXhrsRef.current)) {
+      xhr.abort();
+    }
+    activeXhrsRef.current.clear();
   };
 
   const handleFileUpload = async (file: File, target: 'poster' | 'video') => {
@@ -296,32 +303,49 @@ export const AdminDashboardView: React.FC = () => {
         setUploadProgress(100);
       } else {
         const chunkSize =
-          file.size <= 150 * 1024 * 1024
-            ? 512 * 1024
-            : file.size <= 800 * 1024 * 1024
+          file.size <= 25 * 1024 * 1024
             ? 1024 * 1024
-            : 2 * 1024 * 1024;
+            : file.size <= 100 * 1024 * 1024
+            ? 4 * 1024 * 1024
+            : 8 * 1024 * 1024;
         const totalChunks = Math.ceil(file.size / chunkSize);
         const uploadId = `sf_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        const startedAt = Date.now();
+        const chunkLoaded = new Float64Array(totalChunks);
+        let completedChunks = 0;
 
-        for (let i = 0; i < totalChunks; i++) {
-          if (uploadCancelledRef.current) {
-            throw new Error('Upload cancelled.');
-          }
+        const updateParallelProgress = () => {
+          let sumLoaded = 0;
+          for (let k = 0; k < totalChunks; k++) sumLoaded += chunkLoaded[k];
+          sumLoaded = Math.min(totalBytes, sumLoaded);
+          const pct = Math.min(97, Math.round((sumLoaded / totalBytes) * 1000) / 10);
+          const elapsedSec = Math.max(0.5, (Date.now() - startedAt) / 1000);
+          const speedBps = sumLoaded / elapsedSec;
+          const speedMbps = (speedBps / (1024 * 1024)).toFixed(1);
+          const remainingSec = speedBps > 0 ? Math.max(0, Math.round((totalBytes - sumLoaded) / speedBps)) : 0;
+          const etaLabel =
+            remainingSec >= 60
+              ? `~${Math.floor(remainingSec / 60)}m ${remainingSec % 60}s left`
+              : `~${remainingSec}s left`;
+          setUploadProgress(pct);
+          setUploadDetail(
+            `${formatMb(sumLoaded)} / ${formatMb(totalBytes)} · ${speedMbps} MB/s · ${etaLabel} (${completedChunks}/${totalChunks})`
+          );
+        };
+
+        const sendSingleChunk = async (i: number, labelPrefix?: string) => {
           const start = i * chunkSize;
           const end = Math.min(file.size, start + chunkSize);
           const chunkBlob = file.slice(start, end);
           const chunkBytes = end - start;
 
           let lastErr: Error | null = null;
-          let chunkSucceeded = false;
-
           for (let attempt = 0; attempt < 3; attempt++) {
             if (uploadCancelledRef.current) {
               throw new Error('Upload cancelled.');
             }
             try {
-              const url = `/api/admin/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${i}&totalChunks=${totalChunks}&filename=${encodedName}`;
+              const url = `/api/admin/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${i}&totalChunks=${totalChunks}&deferFinalize=1&filename=${encodedName}`;
               const res = await uploadBlobWithProgress(
                 url,
                 {
@@ -329,15 +353,18 @@ export const AdminDashboardView: React.FC = () => {
                   'x-upload-id': uploadId,
                   'x-chunk-index': String(i),
                   'x-total-chunks': String(totalChunks),
+                  'x-defer-finalize': '1',
                   'x-filename': encodedName,
                   'Content-Type': 'application/octet-stream',
                 },
                 chunkBlob,
                 (loaded) => {
-                  const uploadedSoFar = Math.min(totalBytes, start + Math.min(loaded, chunkBytes));
-                  const pct = Math.min(99.9, Math.round((uploadedSoFar / totalBytes) * 1000) / 10);
-                  setUploadProgress(pct);
-                  setUploadDetail(`${formatMb(uploadedSoFar)} / ${formatMb(totalBytes)} · Part ${i + 1}/${totalChunks}`);
+                  if (labelPrefix) {
+                    setUploadDetail(`${labelPrefix} (Part ${i + 1}/${totalChunks})`);
+                  } else {
+                    chunkLoaded[i] = Math.min(loaded, chunkBytes);
+                    updateParallelProgress();
+                  }
                 }
               );
 
@@ -348,11 +375,13 @@ export const AdminDashboardView: React.FC = () => {
               if (res.status < 200 || res.status >= 300) {
                 throw new Error(res.data.error || `Part ${i + 1}/${totalChunks} failed (HTTP ${res.status})`);
               }
-              resultData = res.data;
-              chunkSucceeded = true;
-              break;
+              chunkLoaded[i] = chunkBytes;
+              completedChunks += 1;
+              if (!labelPrefix) updateParallelProgress();
+              return;
             } catch (err) {
               if (uploadCancelledRef.current) throw err;
+              chunkLoaded[i] = 0;
               lastErr = err instanceof Error ? err : new Error('Chunk upload failed');
               if (lastErr.message.includes('Admin session expired')) throw lastErr;
               if (attempt < 2) {
@@ -360,14 +389,65 @@ export const AdminDashboardView: React.FC = () => {
               }
             }
           }
+          throw lastErr || new Error(`Part ${i + 1}/${totalChunks} failed.`);
+        };
 
-          if (!chunkSucceeded) {
-            throw lastErr || new Error(`Part ${i + 1}/${totalChunks} failed.`);
+        // Upload up to 4 chunks in parallel for 3x-5x faster large movie uploads
+        const concurrency = Math.min(4, totalChunks);
+        let nextIdx = 0;
+        const worker = async () => {
+          while (true) {
+            if (uploadCancelledRef.current) return;
+            const current = nextIdx;
+            nextIdx += 1;
+            if (current >= totalChunks) return;
+            await sendSingleChunk(current);
           }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
-          const pctAfter = Math.min(100, Math.round((end / totalBytes) * 1000) / 10);
-          setUploadProgress(pctAfter);
-          setUploadDetail(`${formatMb(end)} / ${formatMb(totalBytes)} · Part ${i + 1}/${totalChunks}`);
+        // Finalize & auto-recover any missing chunks seamlessly
+        for (let healRound = 0; healRound <= 4; healRound++) {
+          if (uploadCancelledRef.current) {
+            throw new Error('Upload cancelled.');
+          }
+          setUploadProgress(98);
+          setUploadDetail('Finalizing & optimizing video...');
+          const finRes = await fetch('/api/admin/upload/finalize', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ uploadId, totalChunks, filename: file.name }),
+          });
+          const finData = await finRes.json().catch(() => ({}));
+          if (finRes.status === 401) {
+            setAdminAuth(null, null);
+            throw new Error('Admin session expired. Please sign in again.');
+          }
+          if (
+            finRes.status === 409 &&
+            finData.code === 'MISSING_CHUNKS' &&
+            Array.isArray(finData.missingIndices) &&
+            finData.missingIndices.length > 0 &&
+            healRound < 4
+          ) {
+            const missing: number[] = finData.missingIndices;
+            for (let m = 0; m < missing.length; m++) {
+              await sendSingleChunk(
+                missing[m],
+                `Recovering ${missing.length} missing part(s) (${m + 1}/${missing.length})`
+              );
+            }
+            continue;
+          }
+          if (!finRes.ok) {
+            throw new Error(finData.error || `Finalize failed (HTTP ${finRes.status})`);
+          }
+          resultData = finData;
+          setUploadProgress(100);
+          break;
         }
       }
 
@@ -405,7 +485,7 @@ export const AdminDashboardView: React.FC = () => {
       setUploadError(msg);
       showToast(msg);
     } finally {
-      activeXhrRef.current = null;
+      activeXhrsRef.current.clear();
       setUploadingFile(false);
       setUploadingTarget(null);
       setUploadDetail('');

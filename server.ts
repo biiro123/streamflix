@@ -111,6 +111,67 @@ async function normalizeUploadedVideo(
   const isWebReadyAudio = !acodec || acodec === 'aac' || acodec === 'mp3';
   const isFastCopyCandidate = vcodec === 'h264' && isWebReadyAudio;
 
+  // Large MP4s already encoded with H.264 + AAC/MP3 can stream immediately via Range requests
+  if (ext === '.mp4' && isFastCopyCandidate && origSize > 100 * 1024 * 1024) {
+    return { fileName: origName, sizeMb: toMb(origSize), convertedToMp4: false };
+  }
+
+  // Large non-H.264 movies (> 150 MB) convert asynchronously in background so upload response never times out
+  if (vcodec && vcodec !== 'h264' && origSize > 150 * 1024 * 1024) {
+    execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-i',
+        resolvedPath,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '23',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-movflags',
+        '+faststart',
+        targetMp4Path,
+      ],
+      { timeout: 1800000 }
+    )
+      .then(() => {
+        if (fs.existsSync(targetMp4Path) && fs.statSync(targetMp4Path).size > 0) {
+          fs.renameSync(targetMp4Path, finalMp4Path);
+          if (fs.existsSync(resolvedPath)) fs.unlinkSync(resolvedPath);
+          const db = loadDb();
+          const oldUrl = `/uploads/${origName}`;
+          const newUrl = `/uploads/${targetMp4Name}`;
+          let updated = false;
+          for (const t of db.titles) {
+            if (t.videoUrl === oldUrl) {
+              t.videoUrl = newUrl;
+              t.sizeMb = toMb(fs.statSync(finalMp4Path).size);
+              updated = true;
+            }
+          }
+          if (updated) saveDb(db);
+        }
+      })
+      .catch(() => {
+        if (fs.existsSync(targetMp4Path)) {
+          try {
+            fs.unlinkSync(targetMp4Path);
+          } catch {
+            // ignore
+          }
+        }
+      });
+    return { fileName: origName, sizeMb: toMb(origSize), convertedToMp4: false };
+  }
+
   try {
     if (isFastCopyCandidate) {
       await execFileAsync(
@@ -270,7 +331,95 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
-  // Serve uploaded posters & videos with range support
+  const VIDEO_MIME_MAP: Record<string, string> = {
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.webm': 'video/webm',
+    '.mkv': 'video/x-matroska',
+    '.avi': 'video/x-msvideo',
+    '.3gp': 'video/3gpp',
+    '.ogv': 'video/ogg',
+    '.ts': 'video/mp2t',
+    '.mpeg': 'video/mpeg',
+    '.mpg': 'video/mpeg',
+  };
+
+  // Stream uploaded videos with 4 MB capped HTTP 206 byte ranges so large movies (>32 MB) play reliably through Cloud Run
+  app.get('/uploads/:filename', (req, res, next) => {
+    const safeName = path.basename(req.params.filename);
+    const ext = path.extname(safeName).toLowerCase();
+    if (!VIDEO_MIME_MAP[ext]) {
+      return next();
+    }
+    const resolved = path.resolve(UPLOADS_DIR, safeName);
+    if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
+      return res.status(404).send('Video file not found');
+    }
+
+    const stat = fs.statSync(resolved);
+    const fileSize = stat.size;
+    const mimeType = VIDEO_MIME_MAP[ext] || 'video/mp4';
+    const MAX_CHUNK = 4 * 1024 * 1024; // 4 MB max per HTTP 206 response
+    const range = req.headers.range;
+
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+
+    if (range) {
+      const parts = range.replace(/bytes=/i, '').trim().split('-');
+      let start = parts[0] ? parseInt(parts[0], 10) : 0;
+      let end = parts[1] ? parseInt(parts[1], 10) : NaN;
+
+      if (!parts[0] && !Number.isNaN(end)) {
+        // Suffix range bytes=-N
+        start = Math.max(0, fileSize - end);
+        end = fileSize - 1;
+      }
+
+      if (Number.isNaN(start) || start < 0 || start >= fileSize) {
+        res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+        return res.end();
+      }
+
+      const maxEnd = Math.min(start + MAX_CHUNK - 1, fileSize - 1);
+      end = Number.isNaN(end) ? maxEnd : Math.min(end, maxEnd);
+      if (end < start) end = start;
+
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
+        'Content-Type': mimeType,
+      });
+      const stream = fs.createReadStream(resolved, { start, end });
+      stream.pipe(res);
+      return;
+    }
+
+    // No Range header: cap large videos to first 4 MB 206 partial response so browser initiates Range streaming safely
+    if (fileSize > 12 * 1024 * 1024) {
+      const end = Math.min(MAX_CHUNK - 1, fileSize - 1);
+      res.writeHead(206, {
+        'Content-Range': `bytes 0-${end}/${fileSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end + 1,
+        'Content-Type': mimeType,
+      });
+      fs.createReadStream(resolved, { start: 0, end }).pipe(res);
+      return;
+    }
+
+    res.writeHead(200, {
+      'Content-Length': fileSize,
+      'Content-Type': mimeType,
+      'Accept-Ranges': 'bytes',
+    });
+    fs.createReadStream(resolved).pipe(res);
+  });
+
+  // Serve uploaded posters & small files
   app.use('/uploads', express.static(UPLOADS_DIR));
 
   // Public catalog + settings
@@ -704,7 +853,11 @@ async function startServer() {
     }
 
     if (source.kind === 'local') {
-      return res.download(source.filePath, source.filename);
+      const ext = path.extname(source.filePath).toLowerCase();
+      const mimeType = VIDEO_MIME_MAP[ext] || 'application/octet-stream';
+      res.setHeader('Content-Disposition', `attachment; filename="${source.filename}"`);
+      res.setHeader('Content-Type', mimeType);
+      return fs.createReadStream(source.filePath).pipe(res);
     }
 
     return res.redirect(source.url);
@@ -971,11 +1124,12 @@ async function startServer() {
   app.post(
     '/api/admin/upload/chunk',
     requireAdmin,
-    express.raw({ type: '*/*', limit: '10mb' }),
+    express.raw({ type: '*/*', limit: '16mb' }),
     async (req: AuthedRequest, res) => {
       const uploadId = String(req.query.uploadId || req.headers['x-upload-id'] || '');
       const chunkIndex = Number(req.query.chunkIndex ?? req.headers['x-chunk-index']);
       const totalChunks = Number(req.query.totalChunks ?? req.headers['x-total-chunks']);
+      const deferFinalize = String(req.query.deferFinalize || req.headers['x-defer-finalize'] || '') === '1';
       const rawName = decodeHeaderFilename(req.query.filename || req.headers['x-filename']);
       const ext = getSafeUploadExt(rawName);
 
@@ -1005,10 +1159,10 @@ async function startServer() {
         fs.mkdirSync(UPLOAD_STAGING_DIR, { recursive: true });
       }
       if (chunkIndex === 0) {
-        // Opportunistically clean orphaned staging chunks older than 2 hours
         try {
-          const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+          const cutoff = Date.now() - 4 * 60 * 60 * 1000;
           for (const entry of fs.readdirSync(UPLOAD_STAGING_DIR)) {
+            if (entry.startsWith(`${uploadId}.`)) continue;
             const p = path.join(UPLOAD_STAGING_DIR, entry);
             const st = fs.statSync(p);
             if (st.mtimeMs < cutoff) fs.unlinkSync(p);
@@ -1024,46 +1178,49 @@ async function startServer() {
       }
       fs.writeFileSync(chunkPath, req.body);
 
-      if (chunkIndex < totalChunks - 1) {
+      if (deferFinalize || chunkIndex < totalChunks - 1) {
         return res.status(200).json({ complete: false, chunkIndex });
       }
 
-      // Final chunk received: assemble all chunks cleanly into /uploads/
+      // Legacy single-step finalize fallback
+      const missingIndices: number[] = [];
+      for (let i = 0; i < totalChunks; i++) {
+        const partPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${i}.chunk`);
+        if (!partPath.startsWith(UPLOAD_STAGING_DIR + path.sep) || !fs.existsSync(partPath)) {
+          missingIndices.push(i);
+        }
+      }
+      if (missingIndices.length > 0) {
+        return res.status(409).json({
+          code: 'MISSING_CHUNKS',
+          missingIndices,
+          error: `Missing chunk ${missingIndices[0] + 1} of ${totalChunks}.`,
+        });
+      }
+
       const finalFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
       const finalResolved = path.resolve(UPLOADS_DIR, finalFileName);
       if (!finalResolved.startsWith(UPLOADS_DIR + path.sep)) {
         return res.status(400).json({ error: 'Invalid upload destination path.' });
       }
 
-      let totalBytes = 0;
       const fd = fs.openSync(finalResolved, 'w');
       try {
         for (let i = 0; i < totalChunks; i++) {
           const partPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${i}.chunk`);
-          if (!partPath.startsWith(UPLOAD_STAGING_DIR + path.sep) || !fs.existsSync(partPath)) {
-            fs.closeSync(fd);
-            if (fs.existsSync(finalResolved)) fs.unlinkSync(finalResolved);
-            return res.status(400).json({ error: `Missing chunk ${i + 1} of ${totalChunks}. Please retry upload.` });
-          }
           const partBuf = fs.readFileSync(partPath);
           fs.writeSync(fd, partBuf);
-          totalBytes += partBuf.length;
+          try {
+            fs.unlinkSync(partPath);
+          } catch {
+            // ignore
+          }
         }
       } finally {
         try {
           fs.closeSync(fd);
         } catch {
-          // already closed on error path
-        }
-        for (let i = 0; i < totalChunks; i++) {
-          const partPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${i}.chunk`);
-          if (partPath.startsWith(UPLOAD_STAGING_DIR + path.sep) && fs.existsSync(partPath)) {
-            try {
-              fs.unlinkSync(partPath);
-            } catch {
-              // ignore cleanup failure
-            }
-          }
+          // already closed
         }
       }
 
@@ -1076,6 +1233,74 @@ async function startServer() {
       });
     }
   );
+
+  // Finalize chunked upload safely (reports missing chunk indices non-destructively so client can heal)
+  app.post('/api/admin/upload/finalize', requireAdmin, async (req: AuthedRequest, res) => {
+    const { uploadId, totalChunks, filename } = req.body || {};
+    const total = Number(totalChunks);
+    const rawName = decodeHeaderFilename(filename);
+    const ext = getSafeUploadExt(rawName);
+
+    if (typeof uploadId !== 'string' || !/^[a-zA-Z0-9_-]{8,64}$/.test(uploadId)) {
+      return res.status(400).json({ error: 'Invalid upload session ID.' });
+    }
+    if (!Number.isInteger(total) || total < 1 || total > 10000) {
+      return res.status(400).json({ error: 'Invalid total chunk count.' });
+    }
+    if (!ALLOWED_UPLOAD_EXTS.includes(ext)) {
+      return res.status(400).json({ error: `Unsupported file format (${ext || 'unknown'}).` });
+    }
+
+    const missingIndices: number[] = [];
+    for (let i = 0; i < total; i++) {
+      const partPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${i}.chunk`);
+      if (!partPath.startsWith(UPLOAD_STAGING_DIR + path.sep) || !fs.existsSync(partPath)) {
+        missingIndices.push(i);
+      }
+    }
+
+    if (missingIndices.length > 0) {
+      return res.status(409).json({
+        code: 'MISSING_CHUNKS',
+        missingIndices,
+        error: `Missing ${missingIndices.length} chunk(s) (first missing: ${missingIndices[0] + 1} of ${total}).`,
+      });
+    }
+
+    const finalFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+    const finalResolved = path.resolve(UPLOADS_DIR, finalFileName);
+    if (!finalResolved.startsWith(UPLOADS_DIR + path.sep)) {
+      return res.status(400).json({ error: 'Invalid upload destination path.' });
+    }
+
+    const fd = fs.openSync(finalResolved, 'w');
+    try {
+      for (let i = 0; i < total; i++) {
+        const partPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${i}.chunk`);
+        const partBuf = fs.readFileSync(partPath);
+        fs.writeSync(fd, partBuf);
+        try {
+          fs.unlinkSync(partPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    } finally {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // already closed
+      }
+    }
+
+    const normalized = await normalizeUploadedVideo(finalResolved, ext);
+    res.status(201).json({
+      complete: true,
+      url: `/uploads/${normalized.fileName}`,
+      sizeMb: normalized.sizeMb,
+      convertedToMp4: normalized.convertedToMp4,
+    });
+  });
 
   // Create movie or series
   app.post('/api/admin/titles', requireAdmin, (req: AuthedRequest, res) => {
