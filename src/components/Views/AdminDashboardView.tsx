@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Check,
@@ -90,7 +90,10 @@ export const AdminDashboardView: React.FC = () => {
   const [uploadingFile, setUploadingFile] = useState(false);
   const [uploadingTarget, setUploadingTarget] = useState<'poster' | 'video' | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadDetail, setUploadDetail] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const activeXhrRef = useRef<XMLHttpRequest | null>(null);
+  const uploadCancelledRef = useRef(false);
 
   // Settings form
   const [themeVal, setThemeVal] = useState<ThemeId>(settings.theme);
@@ -191,13 +194,62 @@ export const AdminDashboardView: React.FC = () => {
     showToast(`Signed in as Admin: ${data.username}`);
   };
 
-  const parseSafeJson = async (res: Response) => {
-    const text = await res.text();
-    try {
-      return JSON.parse(text);
-    } catch {
-      return { error: res.statusText || `HTTP ${res.status} upload error` };
-    }
+  const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+  const uploadBlobWithProgress = (
+    url: string,
+    headers: Record<string, string>,
+    body: Blob,
+    onProgress: (loadedBytes: number) => void
+  ): Promise<{ status: number; data: { url?: string; sizeMb?: number; error?: string } }> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      activeXhrRef.current = xhr;
+      xhr.open('POST', url, true);
+      xhr.timeout = 90000;
+      for (const [k, v] of Object.entries(headers)) {
+        xhr.setRequestHeader(k, v);
+      }
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          onProgress(ev.loaded);
+        }
+      };
+
+      xhr.onload = () => {
+        activeXhrRef.current = null;
+        let data: { url?: string; sizeMb?: number; error?: string } = {};
+        try {
+          data = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          data = { error: xhr.statusText || `HTTP ${xhr.status} upload error` };
+        }
+        resolve({ status: xhr.status, data });
+      };
+
+      xhr.onerror = () => {
+        activeXhrRef.current = null;
+        reject(new Error('Network error during upload. Check your connection.'));
+      };
+
+      xhr.ontimeout = () => {
+        activeXhrRef.current = null;
+        reject(new Error('Upload request timed out.'));
+      };
+
+      xhr.onabort = () => {
+        activeXhrRef.current = null;
+        reject(new Error('Upload cancelled.'));
+      };
+
+      xhr.send(body);
+    });
+  };
+
+  const cancelActiveUpload = () => {
+    uploadCancelledRef.current = true;
+    activeXhrRef.current?.abort();
   };
 
   const handleFileUpload = async (file: File, target: 'poster' | 'video') => {
@@ -205,87 +257,140 @@ export const AdminDashboardView: React.FC = () => {
       setUploadError('Admin session required. Please sign in again.');
       return;
     }
+    uploadCancelledRef.current = false;
     setUploadError(null);
     setUploadingFile(true);
     setUploadingTarget(target);
-    setUploadProgress(5);
+    setUploadProgress(0);
+    setUploadDetail(`0.0 MB / ${formatMb(file.size)}`);
 
     const encodedName = encodeURIComponent(file.name);
-    const CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB chunks to stay well under proxy body limits
+    const totalBytes = Math.max(1, file.size);
 
     try {
-      let data: { url?: string; sizeMb?: number; error?: string } = {};
+      let resultData: { url?: string; sizeMb?: number; error?: string } = {};
 
-      if (file.size <= 4 * 1024 * 1024) {
-        const res = await fetch('/api/admin/upload', {
-          method: 'POST',
-          headers: {
+      if (file.size <= 1024 * 1024) {
+        const res = await uploadBlobWithProgress(
+          `/api/admin/upload?filename=${encodedName}`,
+          {
             Authorization: `Bearer ${adminToken}`,
             'x-filename': encodedName,
             'Content-Type': 'application/octet-stream',
           },
-          body: file,
-        });
-        data = await parseSafeJson(res);
+          file,
+          (loaded) => {
+            const pct = Math.min(99, Math.round((loaded / totalBytes) * 1000) / 10);
+            setUploadProgress(pct);
+            setUploadDetail(`${formatMb(loaded)} / ${formatMb(totalBytes)}`);
+          }
+        );
         if (res.status === 401) {
           setAdminAuth(null, null);
           throw new Error('Admin session expired. Please sign in again.');
         }
-        if (!res.ok) {
-          throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(res.data.error || `Upload failed (HTTP ${res.status})`);
         }
+        resultData = res.data;
         setUploadProgress(100);
       } else {
-        const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+        const chunkSize =
+          file.size <= 150 * 1024 * 1024
+            ? 512 * 1024
+            : file.size <= 800 * 1024 * 1024
+            ? 1024 * 1024
+            : 2 * 1024 * 1024;
+        const totalChunks = Math.ceil(file.size / chunkSize);
         const uploadId = `sf_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
         for (let i = 0; i < totalChunks; i++) {
-          const start = i * CHUNK_SIZE;
-          const end = Math.min(file.size, start + CHUNK_SIZE);
+          if (uploadCancelledRef.current) {
+            throw new Error('Upload cancelled.');
+          }
+          const start = i * chunkSize;
+          const end = Math.min(file.size, start + chunkSize);
           const chunkBlob = file.slice(start, end);
+          const chunkBytes = end - start;
 
-          const res = await fetch('/api/admin/upload/chunk', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${adminToken}`,
-              'x-upload-id': uploadId,
-              'x-chunk-index': String(i),
-              'x-total-chunks': String(totalChunks),
-              'x-filename': encodedName,
-              'Content-Type': 'application/octet-stream',
-            },
-            body: chunkBlob,
-          });
-          data = await parseSafeJson(res);
-          if (res.status === 401) {
-            setAdminAuth(null, null);
-            throw new Error('Admin session expired. Please sign in again.');
+          let lastErr: Error | null = null;
+          let chunkSucceeded = false;
+
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (uploadCancelledRef.current) {
+              throw new Error('Upload cancelled.');
+            }
+            try {
+              const url = `/api/admin/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&chunkIndex=${i}&totalChunks=${totalChunks}&filename=${encodedName}`;
+              const res = await uploadBlobWithProgress(
+                url,
+                {
+                  Authorization: `Bearer ${adminToken}`,
+                  'x-upload-id': uploadId,
+                  'x-chunk-index': String(i),
+                  'x-total-chunks': String(totalChunks),
+                  'x-filename': encodedName,
+                  'Content-Type': 'application/octet-stream',
+                },
+                chunkBlob,
+                (loaded) => {
+                  const uploadedSoFar = Math.min(totalBytes, start + Math.min(loaded, chunkBytes));
+                  const pct = Math.min(99.9, Math.round((uploadedSoFar / totalBytes) * 1000) / 10);
+                  setUploadProgress(pct);
+                  setUploadDetail(`${formatMb(uploadedSoFar)} / ${formatMb(totalBytes)} · Part ${i + 1}/${totalChunks}`);
+                }
+              );
+
+              if (res.status === 401) {
+                setAdminAuth(null, null);
+                throw new Error('Admin session expired. Please sign in again.');
+              }
+              if (res.status < 200 || res.status >= 300) {
+                throw new Error(res.data.error || `Part ${i + 1}/${totalChunks} failed (HTTP ${res.status})`);
+              }
+              resultData = res.data;
+              chunkSucceeded = true;
+              break;
+            } catch (err) {
+              if (uploadCancelledRef.current) throw err;
+              lastErr = err instanceof Error ? err : new Error('Chunk upload failed');
+              if (lastErr.message.includes('Admin session expired')) throw lastErr;
+              if (attempt < 2) {
+                await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+              }
+            }
           }
-          if (!res.ok) {
-            throw new Error(data.error || `Chunk ${i + 1}/${totalChunks} failed (HTTP ${res.status})`);
+
+          if (!chunkSucceeded) {
+            throw lastErr || new Error(`Part ${i + 1}/${totalChunks} failed.`);
           }
-          setUploadProgress(Math.round(((i + 1) / totalChunks) * 100));
+
+          const pctAfter = Math.min(100, Math.round((end / totalBytes) * 1000) / 10);
+          setUploadProgress(pctAfter);
+          setUploadDetail(`${formatMb(end)} / ${formatMb(totalBytes)} · Part ${i + 1}/${totalChunks}`);
         }
       }
 
-      if (!data.url) {
+      if (!resultData.url) {
         throw new Error('Server did not return uploaded file URL.');
       }
 
       if (target === 'poster') {
-        setFormPosterUrl(data.url);
+        setFormPosterUrl(resultData.url);
       } else {
-        setFormVideoUrl(data.url);
-        if (data.sizeMb) setFormSizeMb(data.sizeMb);
+        setFormVideoUrl(resultData.url);
+        if (resultData.sizeMb) setFormSizeMb(resultData.sizeMb);
       }
-      showToast(`Uploaded ${file.name} (${data.sizeMb || 1} MB)`);
+      showToast(`Uploaded ${file.name} (${resultData.sizeMb || 1} MB)`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to upload file from your PC.';
       setUploadError(msg);
       showToast(msg);
     } finally {
+      activeXhrRef.current = null;
       setUploadingFile(false);
       setUploadingTarget(null);
+      setUploadDetail('');
     }
   };
 
@@ -920,16 +1025,26 @@ export const AdminDashboardView: React.FC = () => {
                 </div>
 
                 {uploadingFile && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
+                  <div className="space-y-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="text-[var(--sf-text-muted)]">
-                        Uploading {uploadingTarget === 'poster' ? 'poster image' : 'movie video'} from PC...
+                        Uploading {uploadingTarget === 'poster' ? 'poster image' : 'movie video'} from PC
+                        {uploadDetail ? ` (${uploadDetail})` : '...'}
                       </span>
-                      <span className="font-mono-num font-semibold">{uploadProgress}%</span>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono-num font-semibold">{uploadProgress}%</span>
+                        <button
+                          type="button"
+                          onClick={cancelActiveUpload}
+                          className="rounded border border-[#E50914]/50 px-2 py-0.5 text-[11px] font-semibold text-[#E50914] hover:bg-[#E50914]/10"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
-                    <div className="h-2 w-full rounded-full bg-[var(--sf-bg)] overflow-hidden border border-[var(--sf-border)]">
+                    <div className="h-2 w-full rounded-full bg-[var(--sf-surface)] overflow-hidden border border-[var(--sf-border)]">
                       <div
-                        className="h-full bg-[#E50914] transition-all duration-200"
+                        className="h-full bg-[#E50914] transition-all duration-150"
                         style={{ width: `${uploadProgress}%` }}
                       />
                     </div>

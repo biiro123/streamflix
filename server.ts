@@ -809,13 +809,13 @@ async function startServer() {
     res.json({ titles: db.titles });
   });
 
-  // Upload poster or small video file safely into /uploads/
+  // Upload poster or small file safely into /uploads/
   app.post(
     '/api/admin/upload',
     requireAdmin,
     express.raw({ type: '*/*', limit: '60mb' }),
     (req: AuthedRequest, res) => {
-      const rawName = decodeHeaderFilename(req.headers['x-filename']);
+      const rawName = decodeHeaderFilename(req.query.filename || req.headers['x-filename']);
       const ext = getSafeUploadExt(rawName);
       if (!ALLOWED_UPLOAD_EXTS.includes(ext)) {
         return res.status(400).json({
@@ -838,16 +838,16 @@ async function startServer() {
     }
   );
 
-  // Chunked upload for large PC movies & high-res posters (bypasses 32MB proxy request limits)
+  // Chunked upload for large PC movies & high-res posters (bypasses proxy request limits)
   app.post(
     '/api/admin/upload/chunk',
     requireAdmin,
     express.raw({ type: '*/*', limit: '10mb' }),
     (req: AuthedRequest, res) => {
-      const uploadId = String(req.headers['x-upload-id'] || '');
-      const chunkIndex = Number(req.headers['x-chunk-index']);
-      const totalChunks = Number(req.headers['x-total-chunks']);
-      const rawName = decodeHeaderFilename(req.headers['x-filename']);
+      const uploadId = String(req.query.uploadId || req.headers['x-upload-id'] || '');
+      const chunkIndex = Number(req.query.chunkIndex ?? req.headers['x-chunk-index']);
+      const totalChunks = Number(req.query.totalChunks ?? req.headers['x-total-chunks']);
+      const rawName = decodeHeaderFilename(req.query.filename || req.headers['x-filename']);
       const ext = getSafeUploadExt(rawName);
 
       if (!/^[a-zA-Z0-9_-]{8,64}$/.test(uploadId)) {
@@ -857,7 +857,7 @@ async function startServer() {
         !Number.isInteger(chunkIndex) ||
         !Number.isInteger(totalChunks) ||
         totalChunks < 1 ||
-        totalChunks > 2000 ||
+        totalChunks > 10000 ||
         chunkIndex < 0 ||
         chunkIndex >= totalChunks
       ) {
@@ -875,6 +875,20 @@ async function startServer() {
       if (!fs.existsSync(UPLOAD_STAGING_DIR)) {
         fs.mkdirSync(UPLOAD_STAGING_DIR, { recursive: true });
       }
+      if (chunkIndex === 0) {
+        // Opportunistically clean orphaned staging chunks older than 2 hours
+        try {
+          const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+          for (const entry of fs.readdirSync(UPLOAD_STAGING_DIR)) {
+            const p = path.join(UPLOAD_STAGING_DIR, entry);
+            const st = fs.statSync(p);
+            if (st.mtimeMs < cutoff) fs.unlinkSync(p);
+          }
+        } catch {
+          // ignore cleanup failures
+        }
+      }
+
       const chunkPath = path.resolve(UPLOAD_STAGING_DIR, `${uploadId}.${chunkIndex}.chunk`);
       if (!chunkPath.startsWith(UPLOAD_STAGING_DIR + path.sep)) {
         return res.status(400).json({ error: 'Invalid staging path.' });
