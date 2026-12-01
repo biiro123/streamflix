@@ -1,6 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
+  auth,
   fetchPublishedTitlesFromFirestore,
+  persistTitleToFirestore,
   signInWithGooglePopup,
   signOutFirebase,
   syncUserProfileToFirestore,
@@ -75,6 +78,8 @@ interface AppContextValue {
   setShowAuthModal: (v: boolean) => void;
   authModalInitialMode: AuthModalMode;
   setAuthModalInitialMode: (m: AuthModalMode) => void;
+  authFromAdminTab: boolean;
+  setAuthFromAdminTab: (v: boolean) => void;
   showSubModal: boolean;
   setShowSubModal: (v: boolean) => void;
   toast: string | null;
@@ -132,6 +137,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalInitialMode, setAuthModalInitialMode] = useState<AuthModalMode>('login');
+  const [authFromAdminTab, setAuthFromAdminTab] = useState(false);
   const [showSubModal, setShowSubModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -139,6 +145,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [showGoogleWelcome, setShowGoogleWelcome] = useState(true);
   const [initialPairCode, setInitialPairCode] = useState<string | null>(null);
   const [pendingSharedTitleId, setPendingSharedTitleId] = useState<string | null>(null);
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(auth.currentUser?.uid || null);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUid(fbUser?.uid || null);
+    });
+    return () => unsub();
+  }, []);
 
   const isAdminLoggedIn = Boolean(adminToken);
 
@@ -199,8 +213,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         mergedMap.set(item.id, item);
       }
       for (const fItem of firestoreTitles) {
-        if (!mergedMap.has(fItem.id)) {
+        const existing = mergedMap.get(fItem.id);
+        if (!existing) {
           mergedMap.set(fItem.id, fItem);
+        } else {
+          const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+          const remoteTime = new Date(fItem.updatedAt || fItem.createdAt || 0).getTime();
+          if (remoteTime > existingTime) {
+            mergedMap.set(fItem.id, fItem);
+          }
         }
       }
       setTitles(Array.from(mergedMap.values()));
@@ -264,24 +285,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [userToken]
   );
 
-  // Sync Firestore titles back to server when an admin logs in so uploaded titles never disappear
+  // Bidirectional sync between Server Store & Firestore when admin is logged in (persists movies across republishing)
   useEffect(() => {
     if (!adminToken) return;
-    fetchPublishedTitlesFromFirestore()
-      .then((fTitles) => {
-        if (fTitles.length === 0) return;
-        return fetch('/api/admin/titles/sync', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${adminToken}`,
-          },
-          body: JSON.stringify({ titles: fTitles }),
-        });
-      })
-      .then(() => refreshCatalog())
-      .catch(() => {});
-  }, [adminToken, refreshCatalog]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const [fTitles, adminCatRes] = await Promise.all([
+          fetchPublishedTitlesFromFirestore().catch(() => [] as TitleItem[]),
+          fetch('/api/admin/catalog', { headers: { Authorization: `Bearer ${adminToken}` } })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+        ]);
+        if (cancelled) return;
+
+        if (fTitles.length > 0) {
+          await fetch('/api/admin/titles/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({ titles: fTitles }),
+          }).catch(() => {});
+        }
+
+        const localTitles: TitleItem[] = Array.isArray(adminCatRes?.titles) ? adminCatRes.titles : [];
+        if (firebaseUid && localTitles.length > 0) {
+          const remoteMap = new Map<string, TitleItem>(fTitles.map((t) => [t.id, t]));
+          const toPush = localTitles.filter((lt) => {
+            const rt = remoteMap.get(lt.id);
+            if (!rt) return true;
+            const ltTime = new Date(lt.updatedAt || lt.createdAt || 0).getTime();
+            const rtTime = new Date(rt.updatedAt || rt.createdAt || 0).getTime();
+            return ltTime > rtTime;
+          });
+          await Promise.allSettled(toPush.map((t) => persistTitleToFirestore(t)));
+        }
+
+        if (!cancelled) {
+          await refreshCatalog();
+        }
+      } catch {
+        // ignore non-fatal sync error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [adminToken, firebaseUid, refreshCatalog]);
 
   // Parse shared movie (?title=...) and QR device pairing (?pairCode=...) links on mount
   useEffect(() => {
@@ -675,6 +727,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setShowAuthModal,
         authModalInitialMode,
         setAuthModalInitialMode,
+        authFromAdminTab,
+        setAuthFromAdminTab,
         showSubModal,
         setShowSubModal,
         toast,

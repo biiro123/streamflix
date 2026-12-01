@@ -11,6 +11,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
@@ -175,6 +176,8 @@ export async function persistTitleToFirestore(title: TitleItem): Promise<boolean
   const safeId = title.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const pathForWrite = `titles/${safeId}`;
   try {
+    const docRef = doc(db, 'titles', safeId);
+    const existingSnap = await getDoc(docRef);
     const payload: Record<string, unknown> = {
       id: safeId,
       title: clampString(title.title, 200, 'Untitled'),
@@ -198,13 +201,13 @@ export async function persistTitleToFirestore(title: TitleItem): Promise<boolean
       status: title.status || 'published',
       views: Math.max(0, Math.round(Number(title.views) || 0)),
       sizeMb: Math.max(0, Math.round(Number(title.sizeMb) || 0)),
-      createdAt: serverTimestamp(),
+      createdAt: existingSnap.exists() ? existingSnap.data()?.createdAt || serverTimestamp() : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
     if (Array.isArray(title.seasons) && title.seasons.length > 0) {
       payload.seasons = title.seasons.slice(0, 50);
     }
-    await setDoc(doc(db, 'titles', safeId), payload);
+    await setDoc(docRef, payload);
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, pathForWrite);

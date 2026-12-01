@@ -25,17 +25,144 @@ import {
 } from './src/server/store';
 import type { PaymentMethod, PlanId, StaffRole, TitleItem } from './src/types';
 
-function getFirebaseApiKey(): string {
+function getFirebaseConfig(): { projectId: string; databaseId: string; apiKey: string } {
   try {
     const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
-      return cfg.apiKey || '';
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+        apiKey?: string;
+      };
+      return {
+        projectId: cfg.projectId || '',
+        databaseId: cfg.firestoreDatabaseId || '(default)',
+        apiKey: cfg.apiKey || '',
+      };
     }
   } catch {
     // ignore
   }
-  return '';
+  return { projectId: '', databaseId: '(default)', apiKey: '' };
+}
+
+function getFirebaseApiKey(): string {
+  return getFirebaseConfig().apiKey;
+}
+
+function decodeFirestoreValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('stringValue' in v) return String(v.stringValue ?? '');
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('timestampValue' in v) return String(v.timestampValue ?? '');
+  if ('nullValue' in v) return null;
+  if ('arrayValue' in v) {
+    const arr = (v.arrayValue as { values?: unknown[] })?.values;
+    return Array.isArray(arr) ? arr.map(decodeFirestoreValue) : [];
+  }
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> })?.fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(fv);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function hydrateTitlesFromFirestoreRest(): Promise<void> {
+  const { projectId, databaseId, apiKey } = getFirebaseConfig();
+  if (!projectId) return;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:runQuery${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'titles' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'published' },
+            },
+          },
+        },
+      }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (!resp.ok) return;
+    const rows = (await resp.json()) as Array<{ document?: { name?: string; fields?: Record<string, unknown> } }>;
+    if (!Array.isArray(rows) || rows.length === 0) return;
+
+    const db = loadDb();
+    const deletedSet = new Set(db.deletedTitleIds || []);
+    let changed = false;
+
+    for (const row of rows) {
+      const fields = row?.document?.fields;
+      if (!fields) continue;
+      const decoded: Record<string, unknown> = {};
+      for (const [k, fv] of Object.entries(fields)) {
+        decoded[k] = decodeFirestoreValue(fv);
+      }
+      const docId = row.document?.name?.split('/').pop();
+      const id = String(decoded.id || docId || '').trim();
+      if (!id || !decoded.title || deletedSet.has(id)) continue;
+
+      const remoteTitle: TitleItem = {
+        id,
+        title: String(decoded.title || 'Untitled'),
+        titleFr: String(decoded.titleFr || decoded.title || 'Sans titre'),
+        type: decoded.type === 'series' ? 'series' : 'movie',
+        vjName: String(decoded.vjName || 'VJ Junior'),
+        year: Number(decoded.year) || 2026,
+        duration: String(decoded.duration || '1h 55m'),
+        ageRating: String(decoded.ageRating || '16+'),
+        tags: Array.isArray(decoded.tags) ? decoded.tags.map(String) : ['Action'],
+        cast: Array.isArray(decoded.cast) ? decoded.cast.map(String) : ['StreamFlix Cast'],
+        language: String(decoded.language || 'French / English (VJ Translated)'),
+        subtitles: Array.isArray(decoded.subtitles) ? decoded.subtitles.map(String) : ['English', 'Français'],
+        synopsis: String(decoded.synopsis || 'Curated StreamFlix cinema release.'),
+        synopsisFr: String(decoded.synopsisFr || decoded.synopsis || 'Sortie cinéma sur StreamFlix.'),
+        posterUrl: String(decoded.posterUrl || '/src/assets/images/poster_crime_shadow_1795980292484.jpg'),
+        backdropUrl: String(decoded.backdropUrl || decoded.posterUrl || '/src/assets/images/hero_showcase_banner_1795980291676.jpg'),
+        videoUrl: String(decoded.videoUrl || ''),
+        isFree: Boolean(decoded.isFree),
+        isFeatured: Boolean(decoded.isFeatured),
+        status: (decoded.status || 'published') as TitleItem['status'],
+        seasons: Array.isArray(decoded.seasons) ? (decoded.seasons as TitleItem['seasons']) : undefined,
+        views: Number(decoded.views) || 0,
+        sizeMb: Number(decoded.sizeMb) || 750,
+        createdAt: String(decoded.createdAt || new Date().toISOString()),
+        updatedAt: String(decoded.updatedAt || decoded.createdAt || new Date().toISOString()),
+      };
+
+      const existingIdx = db.titles.findIndex((t) => t.id === id);
+      if (existingIdx === -1) {
+        db.titles.unshift(remoteTitle);
+        changed = true;
+      } else {
+        const localTime = new Date(db.titles[existingIdx].updatedAt || db.titles[existingIdx].createdAt || 0).getTime();
+        const remoteTime = new Date(remoteTitle.updatedAt || remoteTitle.createdAt || 0).getTime();
+        if (remoteTime > localTime) {
+          db.titles[existingIdx] = remoteTitle;
+          changed = true;
+        }
+      }
+    }
+    if (changed) saveDb(db);
+  } catch {
+    // Non-fatal if Firestore REST is unreachable
+  }
 }
 
 async function verifyFirebaseIdToken(
@@ -102,6 +229,16 @@ function isEmailAuthorizedAdmin(db: ReturnType<typeof loadDb>, email: string): S
     );
   }
   return null;
+}
+
+function findUserByIdentifier(db: ReturnType<typeof loadDb>, rawIdentifier: string): StoredUser | undefined {
+  const cleanLower = rawIdentifier.trim().toLowerCase();
+  if (!cleanLower) return undefined;
+  return db.users.find(
+    (u) =>
+      u.email.toLowerCase() === cleanLower ||
+      (u.username && u.username.toLowerCase() === cleanLower)
+  );
 }
 
 dotenv.config();
@@ -410,6 +547,7 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
 }
 
 async function startServer() {
+  await hydrateTitlesFromFirestoreRest();
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
@@ -515,22 +653,72 @@ async function startServer() {
     });
   });
 
-  // Unified Auth: Register (automatically detects Owner Admin claim on first setup)
+  // Unified Auth: Register (accepts Username OR Email + Password; auto-detects Admin setup from Admin Quick Link)
   app.post('/api/auth/register', (req, res) => {
-    const { email, password, fullName, phone, language } = req.body || {};
-    if (typeof email !== 'string' || typeof password !== 'string' || !email.includes('@') || password.length < 6) {
-      return res.status(400).json({ error: 'Valid email and password (min 6 characters) are required.' });
+    const { identifier, email, username, password, fullName, phone, language, fromAdminTab } = req.body || {};
+    const rawIdentifier = String(identifier || email || username || '').trim();
+    if (!rawIdentifier || typeof password !== 'string' || password.length < 6) {
+      return res.status(400).json({ error: 'Username or email and password (min 6 characters) are required.' });
     }
-    const normalizedEmail = email.trim().toLowerCase();
+
+    const isEmailInput = rawIdentifier.includes('@');
+    if (isEmailInput && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawIdentifier)) {
+      return res.status(400).json({ error: 'Please enter a valid email address or username.' });
+    }
+    if (!isEmailInput && !/^[a-zA-Z0-9._-]{3,40}$/.test(rawIdentifier)) {
+      return res.status(400).json({ error: 'Username must be 3-40 characters (letters, numbers, dot, underscore, hyphen).' });
+    }
+
+    const derivedUsername = (
+      typeof username === 'string' && username.trim()
+        ? username.trim()
+        : isEmailInput
+        ? rawIdentifier.split('@')[0]
+        : rawIdentifier
+    )
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '');
+
+    const normalizedEmail = isEmailInput
+      ? rawIdentifier.toLowerCase()
+      : typeof email === 'string' && email.includes('@')
+      ? email.trim().toLowerCase()
+      : `${derivedUsername}@streamflix.local`;
+
     const db = loadDb();
-    if (db.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
-      return res.status(409).json({ error: 'An account with this email already exists.' });
+    if (
+      db.users.some(
+        (u) =>
+          u.email.toLowerCase() === normalizedEmail ||
+          (u.username && u.username.toLowerCase() === derivedUsername)
+      )
+    ) {
+      return res.status(409).json({ error: 'An account with this username or email already exists.' });
+    }
+
+    const envPass = process.env.ADMIN_PASSWORD;
+    const isOwnerIdentifier =
+      normalizedEmail === 'biiroasadi804@gmail.com' ||
+      derivedUsername === 'biiroasadi' ||
+      derivedUsername === 'isaaczacson' ||
+      normalizedEmail === 'isaac@streamflix.app';
+
+    if (fromAdminTab && (db.adminCredentials || (envPass && envPass.trim()))) {
+      return res.status(409).json({
+        error: 'Primary admin account is already configured. Please Sign In or reset your password.',
+      });
     }
 
     const newUser: StoredUser = {
       id: `usr-${crypto.randomUUID().slice(0, 8)}`,
       email: normalizedEmail,
-      fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : normalizedEmail.split('@')[0],
+      username: derivedUsername,
+      fullName:
+        typeof fullName === 'string' && fullName.trim()
+          ? fullName.trim()
+          : isEmailInput
+          ? normalizedEmail.split('@')[0]
+          : rawIdentifier,
       phone: typeof phone === 'string' ? phone.trim() : '',
       language: language === 'fr' ? 'fr' : 'en',
       privacyShowHistory: true,
@@ -562,12 +750,13 @@ async function startServer() {
     let adminUsername: string | null = null;
     let adminStaff: ReturnType<typeof sanitizeStaff> | null = null;
 
-    const envPass = process.env.ADMIN_PASSWORD;
-    const isOwnerEmail = normalizedEmail === 'biiroasadi804@gmail.com';
-    if (isOwnerEmail && !db.adminCredentials && (!envPass || !envPass.trim())) {
+    if ((Boolean(fromAdminTab) || isOwnerIdentifier) && !db.adminCredentials && (!envPass || !envPass.trim())) {
       const recoveryKey = `SF-REC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-      const ownerStaff = db.staffUsers.find((s) => s.email.toLowerCase() === normalizedEmail) || db.staffUsers[0];
-      const uname = ownerStaff?.username || 'biiroasadi';
+      const ownerStaff =
+        db.staffUsers.find(
+          (s) => s.email.toLowerCase() === normalizedEmail || s.username.toLowerCase() === derivedUsername
+        ) || db.staffUsers[0];
+      const uname = derivedUsername || ownerStaff?.username || 'admin';
       db.adminCredentials = {
         username: uname,
         passwordHash: newUser.passwordHash,
@@ -575,7 +764,9 @@ async function startServer() {
       };
       db.adminRecoveryKeyHash = hashPassword(recoveryKey);
       if (ownerStaff) {
-        ownerStaff.email = normalizedEmail;
+        ownerStaff.username = uname;
+        if (isEmailInput) ownerStaff.email = normalizedEmail;
+        if (typeof fullName === 'string' && fullName.trim()) ownerStaff.name = fullName.trim();
         ownerStaff.passwordHash = newUser.passwordHash;
         ownerStaff.fullAccess = true;
         ownerStaff.active = true;
@@ -588,8 +779,8 @@ async function startServer() {
 
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
-      actor: normalizedEmail,
-      action: adminToken ? 'Owner Admin registered & auto-detected' : 'Customer registered',
+      actor: isEmailInput ? normalizedEmail : derivedUsername,
+      action: adminToken ? 'Owner Admin registered & unlocked' : 'Customer registered',
       target: newUser.id,
       ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
@@ -607,12 +798,12 @@ async function startServer() {
     });
   });
 
-  // Unified Auth: Login (automatically detects Customer vs Admin Personnel by email/username + password)
+  // Unified Auth: Login (automatically detects Customer vs Admin Personnel by Username OR Email + password)
   app.post('/api/auth/login', (req, res) => {
-    const rawIdentifier = req.body?.identifier ?? req.body?.email;
+    const rawIdentifier = req.body?.identifier ?? req.body?.email ?? req.body?.username;
     const { password } = req.body || {};
     if (typeof rawIdentifier !== 'string' || !rawIdentifier.trim() || typeof password !== 'string') {
-      return res.status(400).json({ error: 'Email or username and password are required.' });
+      return res.status(400).json({ error: 'Username or email and password are required.' });
     }
     const cleanInput = rawIdentifier.trim();
     const cleanLower = cleanInput.toLowerCase();
@@ -629,10 +820,13 @@ async function startServer() {
       matchedStaff = db.staffUsers[0] || null;
     }
 
+    const ownerPrimaryEmail = db.staffUsers[0]?.email?.toLowerCase() || 'biiroasadi804@gmail.com';
     if (
       !matchedAdminUsername &&
       db.adminCredentials &&
-      (cleanLower === db.adminCredentials.username.toLowerCase() || cleanLower === 'biiroasadi804@gmail.com') &&
+      (cleanLower === db.adminCredentials.username.toLowerCase() ||
+        cleanLower === ownerPrimaryEmail ||
+        cleanLower === 'biiroasadi804@gmail.com') &&
       verifyPassword(password, db.adminCredentials.passwordHash)
     ) {
       matchedAdminUsername = db.adminCredentials.username;
@@ -657,11 +851,17 @@ async function startServer() {
 
     if (matchedAdminUsername) {
       const adminEmail = (matchedStaff?.email || (cleanLower.includes('@') ? cleanLower : 'biiroasadi804@gmail.com')).toLowerCase();
-      let linkedUser = db.users.find((u) => u.email.toLowerCase() === adminEmail);
+      let linkedUser =
+        db.users.find(
+          (u) =>
+            u.email.toLowerCase() === adminEmail ||
+            (u.username && u.username.toLowerCase() === matchedAdminUsername!.toLowerCase())
+        ) || undefined;
       if (!linkedUser) {
         linkedUser = {
           id: `usr-${crypto.randomUUID().slice(0, 8)}`,
           email: adminEmail,
+          username: matchedAdminUsername.toLowerCase(),
           fullName: matchedStaff?.name || matchedAdminUsername,
           phone: '',
           language: 'en',
@@ -712,10 +912,10 @@ async function startServer() {
       });
     }
 
-    // 2. Check Customer accounts
-    const user = db.users.find((u) => u.email.toLowerCase() === cleanLower);
+    // 2. Check Customer accounts by username OR email
+    const user = findUserByIdentifier(db, cleanInput);
     if (!user || !verifyPassword(password, user.passwordHash)) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
+      return res.status(401).json({ error: 'Invalid username/email or password.' });
     }
     const token = signToken({ sub: user.id, role: 'user' });
     res.json({
@@ -801,27 +1001,31 @@ async function startServer() {
     });
   });
 
-  // Customer Password Reset Request (files support ticket & stores time-limited code)
+  // Customer/Admin Password Reset Request (accepts username OR email; files support ticket & stores time-limited code)
   app.post('/api/auth/forgot-password', (req, res) => {
-    const { email } = req.body || {};
-    if (typeof email !== 'string' || !email.includes('@')) {
-      return res.status(400).json({ error: 'Valid registered email address is required.' });
+    const rawId = req.body?.identifier ?? req.body?.email ?? '';
+    if (typeof rawId !== 'string' || rawId.trim().length < 3) {
+      return res.status(400).json({ error: 'Registered username or email address is required.' });
     }
-    const normalized = email.trim().toLowerCase();
+    const normalized = rawId.trim().toLowerCase();
     const db = loadDb();
-    const user = db.users.find((u) => u.email.toLowerCase() === normalized);
-    if (!user) {
+    const user = findUserByIdentifier(db, normalized);
+    const staff = db.staffUsers.find(
+      (s) => s.email.toLowerCase() === normalized || s.username.toLowerCase() === normalized
+    );
+    if (!user && !staff) {
       return res.json({
         ok: true,
         hasPhoneOnFile: false,
-        message: 'If this email is registered, reset instructions have been logged for verification.',
+        message: 'If this username or email is registered, reset instructions have been logged for verification.',
       });
     }
 
+    const resetKey = user?.email.toLowerCase() || staff?.email.toLowerCase() || normalized;
     const code = String(crypto.randomInt(100000, 999999));
-    db.passwordResets = db.passwordResets.filter((r) => !(r.email === normalized && r.role === 'user'));
+    db.passwordResets = db.passwordResets.filter((r) => !(r.email === resetKey && r.role === 'user'));
     db.passwordResets.push({
-      email: normalized,
+      email: resetKey,
       role: 'user',
       codeHash: hashPassword(code),
       expiresAt: Date.now() + 15 * 60 * 1000,
@@ -831,10 +1035,10 @@ async function startServer() {
     db.supportTickets.unshift({
       id: `tkt-${crypto.randomUUID().slice(0, 8)}`,
       ticketNumber: ticketNum,
-      userId: user.id,
-      customerName: user.fullName,
-      customerEmail: user.email,
-      subject: `Customer Password Reset Request (Code: ${code})`,
+      userId: user?.id || staff?.id || 'admin',
+      customerName: user?.fullName || staff?.name || normalized,
+      customerEmail: resetKey,
+      subject: `Password Reset Request (Code: ${code})`,
       category: 'Password Reset',
       status: 'open',
       slaHoursLeft: 2,
@@ -842,8 +1046,8 @@ async function startServer() {
         {
           id: `tm-${Date.now()}`,
           senderRole: 'customer',
-          senderName: user.fullName,
-          text: `Requested password reset for ${user.email}. Support code generated.`,
+          senderName: user?.fullName || staff?.name || normalized,
+          text: `Requested password reset for ${normalized}. Support code generated.`,
           createdAt: new Date().toISOString(),
         },
       ],
@@ -854,35 +1058,40 @@ async function startServer() {
 
     res.json({
       ok: true,
-      hasPhoneOnFile: Boolean(user.phone && user.phone.trim().length >= 6),
+      hasPhoneOnFile: Boolean(user?.phone && user.phone.trim().length >= 6),
       message: 'Verification ready: verify with Google Sign-In, enter your registered Mobile Money phone, or use your support reset code.',
     });
   });
 
-  // Customer Password Reset via Registered Phone OR Support Reset Code
+  // Customer/Admin Password Reset via Registered Phone OR Support Reset Code (supports username or email)
   app.post('/api/auth/reset-password', (req, res) => {
-    const { email, verificationValue, newPassword } = req.body || {};
-    if (typeof email !== 'string' || typeof verificationValue !== 'string' || typeof newPassword !== 'string') {
-      return res.status(400).json({ error: 'Email, verification code or registered phone, and new password are required.' });
+    const rawId = req.body?.identifier ?? req.body?.email ?? '';
+    const { verificationValue, newPassword } = req.body || {};
+    if (typeof rawId !== 'string' || !rawId.trim() || typeof verificationValue !== 'string' || typeof newPassword !== 'string') {
+      return res.status(400).json({ error: 'Username or email, verification code or phone, and new password are required.' });
     }
     if (newPassword.length < 6) {
       return res.status(400).json({ error: 'New password must be at least 6 characters.' });
     }
-    const normalized = email.trim().toLowerCase();
+    const normalized = rawId.trim().toLowerCase();
     const db = loadDb();
-    const user = db.users.find((u) => u.email.toLowerCase() === normalized);
-    if (!user) {
-      return res.status(404).json({ error: 'Account not found for that email.' });
+    let user = findUserByIdentifier(db, normalized);
+    const staffMatch = db.staffUsers.find(
+      (s) => s.email.toLowerCase() === normalized || s.username.toLowerCase() === normalized
+    );
+    if (!user && !staffMatch) {
+      return res.status(404).json({ error: 'Account not found for that username or email.' });
     }
 
+    const resetKey = user?.email.toLowerCase() || staffMatch?.email.toLowerCase() || normalized;
     const cleanVal = verificationValue.trim();
-    const cleanUserPhone = (user.phone || '').replace(/\D/g, '');
+    const cleanUserPhone = (user?.phone || '').replace(/\D/g, '');
     const cleanInputPhone = cleanVal.replace(/\D/g, '');
     const phoneMatches =
       cleanUserPhone.length >= 6 && cleanInputPhone.length >= 6 && cleanUserPhone.endsWith(cleanInputPhone.slice(-6));
 
     const resetEntry = db.passwordResets.find(
-      (r) => r.email === normalized && r.role === 'user' && r.expiresAt > Date.now()
+      (r) => r.email === resetKey && r.role === 'user' && r.expiresAt > Date.now()
     );
     const codeMatches = resetEntry ? verifyPassword(cleanVal, resetEntry.codeHash) : false;
 
@@ -893,18 +1102,57 @@ async function startServer() {
     }
 
     const newHash = hashPassword(newPassword);
-    user.passwordHash = newHash;
-    db.passwordResets = db.passwordResets.filter((r) => !(r.email === normalized && r.role === 'user'));
+    if (user) {
+      user.passwordHash = newHash;
+    } else if (staffMatch) {
+      user = {
+        id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+        email: staffMatch.email.toLowerCase(),
+        username: staffMatch.username.toLowerCase(),
+        fullName: staffMatch.name,
+        phone: '',
+        language: 'en',
+        privacyShowHistory: true,
+        privacyMarketingConsent: true,
+        linkedDevices: [],
+        passwordHash: newHash,
+        watchlist: [],
+        history: [],
+        downloads: [],
+        clearedNotificationIds: [],
+        readNotificationIds: [],
+        subscription: {
+          planId: null,
+          status: 'none',
+          startedAt: null,
+          expiresAt: null,
+          autoRenew: false,
+          paymentMethod: null,
+          cycleMovieDownloadsUsed: 0,
+          cycleSeasonDownloadsUsed: 0,
+          downloadedMovieIds: [],
+          downloadedSeasonKeys: [],
+        },
+        createdAt: new Date().toISOString(),
+      };
+      db.users.push(user);
+    }
 
-    const matchedAdmin = isEmailAuthorizedAdmin(db, normalized);
+    db.passwordResets = db.passwordResets.filter((r) => !(r.email === resetKey && r.role === 'user'));
+
+    const matchedAdmin = staffMatch || isEmailAuthorizedAdmin(db, resetKey);
     let adminToken: string | null = null;
     if (matchedAdmin) {
-      const dbStaff = db.staffUsers.find((s) => s.email.toLowerCase() === normalized);
+      const dbStaff = db.staffUsers.find(
+        (s) =>
+          s.email.toLowerCase() === matchedAdmin.email.toLowerCase() ||
+          s.username.toLowerCase() === matchedAdmin.username.toLowerCase()
+      );
       if (dbStaff) {
         dbStaff.passwordHash = newHash;
         dbStaff.updatedAt = new Date().toISOString();
       }
-      if (normalized === 'biiroasadi804@gmail.com' && db.adminCredentials) {
+      if (matchedAdmin.fullAccess && db.adminCredentials) {
         db.adminCredentials.passwordHash = newHash;
         db.adminCredentials.updatedAt = new Date().toISOString();
       }
@@ -913,20 +1161,20 @@ async function startServer() {
 
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
-      actor: user.email,
+      actor: user!.email,
       action: 'Password reset completed',
-      target: user.id,
+      target: user!.id,
       details: codeMatches ? 'Verified via support code' : 'Verified via registered phone',
       ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
     });
     saveDb(db);
 
-    const token = signToken({ sub: user.id, role: 'user' });
+    const token = signToken({ sub: user!.id, role: 'user' });
     res.json({
       ok: true,
       token,
-      user: sanitizeUser(user),
+      user: sanitizeUser(user!),
       adminToken,
       adminUsername: matchedAdmin?.username || null,
       adminStaff: matchedAdmin ? sanitizeStaff(matchedAdmin) : null,
@@ -935,7 +1183,7 @@ async function startServer() {
 
   // Customer/Admin Password Reset via Verified Google Identity
   app.post('/api/auth/reset-password-google', async (req, res) => {
-    const { idToken, email, newPassword } = req.body || {};
+    const { idToken, email, identifier, newPassword } = req.body || {};
     if (typeof newPassword !== 'string' || newPassword.length < 6) {
       return res.status(400).json({ error: 'New password must be at least 6 characters.' });
     }
@@ -943,17 +1191,31 @@ async function startServer() {
     if (!verified || !verified.emailVerified) {
       return res.status(401).json({ error: 'Google email verification failed.' });
     }
-    const targetEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : verified.email;
+    const db = loadDb();
+    const rawLookup = String(identifier || email || '').trim().toLowerCase();
+    let targetEmail = verified.email;
+    if (rawLookup) {
+      if (rawLookup.includes('@')) {
+        targetEmail = rawLookup;
+      } else {
+        const uByName = db.users.find((u) => u.username && u.username.toLowerCase() === rawLookup);
+        const sByName = db.staffUsers.find((s) => s.username.toLowerCase() === rawLookup);
+        if (uByName && uByName.email && !uByName.email.endsWith('@streamflix.local')) {
+          targetEmail = uByName.email.toLowerCase();
+        } else if (sByName?.email) {
+          targetEmail = sByName.email.toLowerCase();
+        }
+      }
+    }
     if (verified.email !== targetEmail) {
       return res.status(403).json({ error: `Verified Google account (${verified.email}) must match ${targetEmail}.` });
     }
-    const db = loadDb();
     const newHash = hashPassword(newPassword);
     let user = db.users.find((u) => u.email.toLowerCase() === targetEmail);
     const matchedAdmin = isEmailAuthorizedAdmin(db, targetEmail);
 
     if (!user && !matchedAdmin) {
-      return res.status(404).json({ error: 'No StreamFlix account found for that email.' });
+      return res.status(404).json({ error: 'No StreamFlix account found for that Google email.' });
     }
 
     if (!user && matchedAdmin) {
@@ -1574,13 +1836,25 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Live Online Support Chat
+  // Live Online Support & Direct Targeted Subscriber Messaging
   app.get('/api/chat', (req, res) => {
     const db = loadDb();
     const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
     const payload = verifyToken(extractBearer(req));
     if (payload?.role === 'admin') {
       return res.json({ messages: db.chatMessages });
+    }
+    if (payload?.role === 'user') {
+      const userThread = `user-${payload.sub}`;
+      const messages = db.chatMessages.filter(
+        (m) =>
+          m.sessionId === userThread ||
+          m.recipientUserId === payload.sub ||
+          m.senderUserId === payload.sub ||
+          m.sessionId === 'public-support' ||
+          (sessionId && m.sessionId === sessionId)
+      );
+      return res.json({ messages });
     }
     const messages = db.chatMessages.filter(
       (m) => m.sessionId === 'public-support' || (sessionId && m.sessionId === sessionId)
@@ -1589,31 +1863,83 @@ async function startServer() {
   });
 
   app.post('/api/chat', (req, res) => {
-    const { sessionId, text, senderName, senderEmail, asAdmin } = req.body || {};
+    const { sessionId, text, senderName, senderEmail, asAdmin, recipientUserId } = req.body || {};
     if (typeof text !== 'string' || !text.trim()) {
       return res.status(400).json({ error: 'Message text required' });
     }
     const db = loadDb();
     const payload = verifyToken(extractBearer(req));
     const isAdminSender = Boolean(asAdmin && payload?.role === 'admin');
+    const cleanRecipientId = typeof recipientUserId === 'string' && recipientUserId.trim() ? recipientUserId.trim() : undefined;
+
+    let resolvedSessionId = 'public-support';
+    let senderUserId: string | undefined;
+
+    if (isAdminSender && cleanRecipientId) {
+      resolvedSessionId = `user-${cleanRecipientId}`;
+    } else if (isAdminSender && typeof sessionId === 'string' && sessionId.trim()) {
+      resolvedSessionId = sessionId.trim();
+    } else if (!isAdminSender && payload?.role === 'user') {
+      senderUserId = payload.sub;
+      resolvedSessionId = typeof sessionId === 'string' && sessionId.startsWith('user-')
+        ? sessionId
+        : `user-${payload.sub}`;
+    } else if (typeof sessionId === 'string' && sessionId.trim()) {
+      resolvedSessionId = sessionId.trim();
+    }
+
+    const authedUser = !isAdminSender && payload?.role === 'user' ? db.users.find((u) => u.id === payload.sub) : undefined;
+    const targetRecipient =
+      cleanRecipientId ||
+      (isAdminSender && resolvedSessionId.startsWith('user-') ? resolvedSessionId.slice(5) : undefined);
 
     const msg = {
       id: `chat-${crypto.randomUUID().slice(0, 8)}`,
-      sessionId: typeof sessionId === 'string' && sessionId ? sessionId : 'public-support',
+      sessionId: resolvedSessionId,
       senderRole: isAdminSender ? ('admin' as const) : ('customer' as const),
       senderName: isAdminSender
         ? 'StreamFlix Admin'
-        : typeof senderName === 'string' && senderName.trim()
-        ? senderName.trim()
-        : 'Customer',
-      senderEmail: typeof senderEmail === 'string' ? senderEmail.trim() : undefined,
+        : authedUser?.fullName ||
+          (typeof senderName === 'string' && senderName.trim() ? senderName.trim() : 'Subscriber'),
+      senderEmail: authedUser?.email || (typeof senderEmail === 'string' ? senderEmail.trim() : undefined),
+      senderUserId,
+      recipientUserId: targetRecipient,
+      read: false,
       text: text.trim().slice(0, 1000),
       createdAt: new Date().toISOString(),
     };
     db.chatMessages.push(msg);
-    db.chatMessages = db.chatMessages.slice(-200);
+    db.chatMessages = db.chatMessages.slice(-400);
     saveDb(db);
     res.status(201).json({ message: msg });
+  });
+
+  app.post('/api/chat/read', (req, res) => {
+    const payload = verifyToken(extractBearer(req));
+    if (!payload) return res.json({ ok: true });
+    const { sessionId } = req.body || {};
+    const db = loadDb();
+    let changed = false;
+    for (const m of db.chatMessages) {
+      if (payload.role === 'admin') {
+        if (m.senderRole === 'customer' && (!sessionId || m.sessionId === sessionId) && !m.read) {
+          m.read = true;
+          changed = true;
+        }
+      } else if (payload.role === 'user') {
+        const userThread = `user-${payload.sub}`;
+        if (
+          m.senderRole === 'admin' &&
+          (m.sessionId === userThread || m.recipientUserId === payload.sub || m.sessionId === 'public-support') &&
+          !m.read
+        ) {
+          m.read = true;
+          changed = true;
+        }
+      }
+    }
+    if (changed) saveDb(db);
+    res.json({ ok: true });
   });
 
   // ==================== ADMIN AUTH & CONTROLS ====================
@@ -1918,17 +2244,25 @@ async function startServer() {
     res.json({ titles: db.titles });
   });
 
-  // Merge Firestore persisted titles back into server store so uploaded titles never disappear
-  app.post('/api/admin/titles/sync', requireAdmin, (req: AuthedRequest, res) => {
-    const incomingTitles = Array.isArray(req.body?.titles) ? (req.body.titles as TitleItem[]) : [];
-    if (incomingTitles.length === 0) return res.json({ synced: 0, titles: loadDb().titles });
+  // Merge Firestore persisted titles back into server store so uploaded titles never disappear across republishing
+  app.post('/api/admin/titles/sync', requireAdmin, (_req: AuthedRequest, res) => {
+    const incomingTitles = Array.isArray(_req.body?.titles) ? (_req.body.titles as TitleItem[]) : [];
     const db = loadDb();
+    const deletedSet = new Set(db.deletedTitleIds || []);
     let synced = 0;
     for (const item of incomingTitles) {
-      if (!item?.id || !item?.title) continue;
-      if (!db.titles.some((t) => t.id === item.id)) {
+      if (!item?.id || !item?.title || deletedSet.has(item.id)) continue;
+      const idx = db.titles.findIndex((t) => t.id === item.id);
+      if (idx === -1) {
         db.titles.unshift(item);
         synced += 1;
+      } else {
+        const localTime = new Date(db.titles[idx].updatedAt || db.titles[idx].createdAt || 0).getTime();
+        const remoteTime = new Date(item.updatedAt || item.createdAt || 0).getTime();
+        if (remoteTime > localTime) {
+          db.titles[idx] = item;
+          synced += 1;
+        }
       }
     }
     if (synced > 0) saveDb(db);
@@ -2280,6 +2614,7 @@ async function startServer() {
     const existing = db.titles.find((t) => t.id === req.params.id);
     if (!existing) return res.status(404).json({ error: 'Title not found' });
     db.titles = db.titles.filter((t) => t.id !== req.params.id);
+    db.deletedTitleIds = Array.from(new Set([...(db.deletedTitleIds || []), req.params.id]));
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
       actor: req.auth!.sub,

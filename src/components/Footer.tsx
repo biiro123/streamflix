@@ -4,7 +4,27 @@ import { NAV_ORDER } from '../i18n/translations';
 import { StreamFlixLogo } from './StreamFlixLogo';
 
 export const Footer: React.FC = () => {
-  const { settings, navigate, t } = useApp();
+  const {
+    settings,
+    navigate,
+    t,
+    isAdminLoggedIn,
+    dismissGoogleWelcome,
+    setAuthFromAdminTab,
+    setAuthModalInitialMode,
+    setShowAuthModal,
+  } = useApp();
+
+  const openAdminAccess = () => {
+    if (isAdminLoggedIn) {
+      navigate('admin');
+      return;
+    }
+    dismissGoogleWelcome();
+    setAuthFromAdminTab(true);
+    setAuthModalInitialMode('login');
+    setShowAuthModal(true);
+  };
 
   const whatsappUrl = `https://wa.me/256${settings.supportWhatsapp.replace(/^0/, '')}`;
   const tiktokUrl = `https://www.tiktok.com/${settings.supportTiktok.startsWith('@') ? settings.supportTiktok : '@' + settings.supportTiktok}`;
@@ -46,6 +66,13 @@ export const Footer: React.FC = () => {
                   {t(`nav_${navId}`)}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={openAdminAccess}
+                className="text-left hover:text-[var(--sf-text)] py-0.5 truncate font-semibold text-[#E50914]"
+              >
+                {t('nav_admin')}
+              </button>
             </div>
           </div>
 

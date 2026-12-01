@@ -53,10 +53,24 @@ export const Navbar: React.FC = () => {
     notifications,
     setShowAuthModal,
     setAuthModalInitialMode,
+    setAuthFromAdminTab,
+    dismissGoogleWelcome,
     hasActiveSubscription,
     isAdminLoggedIn,
   } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const openAdminQuickAccess = () => {
+    setMobileMenuOpen(false);
+    if (isAdminLoggedIn) {
+      navigate('admin');
+      return;
+    }
+    dismissGoogleWelcome();
+    setAuthFromAdminTab(true);
+    setAuthModalInitialMode('login');
+    setShowAuthModal(true);
+  };
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
@@ -199,6 +213,7 @@ export const Navbar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  setAuthFromAdminTab(false);
                   setAuthModalInitialMode('login');
                   setShowAuthModal(true);
                 }}
@@ -235,6 +250,18 @@ export const Navbar: React.FC = () => {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={openAdminQuickAccess}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              page === 'admin'
+                ? 'bg-[#E50914] text-white'
+                : 'text-[var(--sf-text-muted)] hover:text-[var(--sf-text)] hover:bg-white/5'
+            }`}
+          >
+            {NAV_ICONS.admin}
+            <span>{t('nav_admin')}</span>
+          </button>
         </div>
       </div>
 
@@ -295,7 +322,7 @@ export const Navbar: React.FC = () => {
               <PWAInstallButton installLabel={t('installApp')} openLabel={t('openApp')} />
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {[...NAV_ORDER, ...(isAdminLoggedIn ? (['admin'] as NavPage[]) : [])].map((navId) => (
+              {NAV_ORDER.map((navId) => (
                 <button
                   key={navId}
                   type="button"
@@ -313,6 +340,18 @@ export const Navbar: React.FC = () => {
                   <span className="truncate">{t(`nav_${navId}`)}</span>
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={openAdminQuickAccess}
+                className={`flex items-center gap-2.5 rounded-lg border px-3 py-3 text-xs font-medium text-left min-h-[44px] ${
+                  page === 'admin'
+                    ? 'border-[#E50914] bg-[#E50914]/15 text-[var(--sf-text)]'
+                    : 'border-[var(--sf-border)] bg-[var(--sf-bg)] text-[var(--sf-text-muted)]'
+                }`}
+              >
+                {NAV_ICONS.admin}
+                <span className="truncate">{t('nav_admin')}</span>
+              </button>
             </div>
           </div>
         </div>

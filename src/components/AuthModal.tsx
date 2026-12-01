@@ -42,6 +42,8 @@ export const AuthModal: React.FC = () => {
     showAuthModal,
     setShowAuthModal,
     authModalInitialMode,
+    authFromAdminTab,
+    setAuthFromAdminTab,
     setCustomerAuth,
     setAdminAuth,
     navigate,
@@ -56,7 +58,7 @@ export const AuthModal: React.FC = () => {
   } = useApp();
 
   const [mode, setMode] = useState<AuthModalMode>(authModalInitialMode);
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
@@ -78,7 +80,7 @@ export const AuthModal: React.FC = () => {
   // Ensure previous user emails/passwords are never prefilled or shown
   useEffect(() => {
     setMode(authModalInitialMode);
-    setEmail('');
+    setIdentifier('');
     setPassword('');
     setFullName('');
     setPhone('');
@@ -117,6 +119,7 @@ export const AuthModal: React.FC = () => {
     await refreshUserState(data.token);
 
     if (data.adminToken) {
+      setAuthFromAdminTab(false);
       setShowAuthModal(false);
       navigate('admin');
       showToast(
@@ -141,11 +144,21 @@ export const AuthModal: React.FC = () => {
     setError(null);
     setLoading(true);
     try {
+      const cleanId = identifier.trim();
       const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const payload =
         mode === 'register'
-          ? { email: email.trim(), password, fullName: fullName.trim(), phone: phone.trim(), language: lang }
-          : { identifier: email.trim(), email: email.trim(), password, rememberMe };
+          ? {
+              identifier: cleanId,
+              email: cleanId.includes('@') ? cleanId : undefined,
+              username: cleanId.includes('@') ? undefined : cleanId,
+              password,
+              fullName: fullName.trim(),
+              phone: phone.trim(),
+              language: lang,
+              fromAdminTab: authFromAdminTab,
+            }
+          : { identifier: cleanId, email: cleanId, password, rememberMe };
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -175,7 +188,7 @@ export const AuthModal: React.FC = () => {
       const res = await fetch('/api/auth/forgot-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ identifier: identifier.trim(), email: identifier.trim() }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -200,7 +213,7 @@ export const AuthModal: React.FC = () => {
       const res = await fetch('/api/auth/reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), verificationValue, newPassword }),
+        body: JSON.stringify({ identifier: identifier.trim(), email: identifier.trim(), verificationValue, newPassword }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -234,7 +247,12 @@ export const AuthModal: React.FC = () => {
       const res = await fetch('/api/auth/reset-password-google', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken, email: email.trim() || undefined, newPassword }),
+        body: JSON.stringify({
+          idToken,
+          identifier: identifier.trim() || undefined,
+          email: identifier.trim() || undefined,
+          newPassword,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -264,7 +282,7 @@ export const AuthModal: React.FC = () => {
 
   const switchMode = (next: AuthModalMode) => {
     setMode(next);
-    setEmail('');
+    setIdentifier('');
     setPassword('');
     setError(null);
   };
@@ -279,7 +297,10 @@ export const AuthModal: React.FC = () => {
         <div className="relative flex flex-col items-center text-center mb-5 pt-1">
           <button
             type="button"
-            onClick={() => setShowAuthModal(false)}
+            onClick={() => {
+              setAuthFromAdminTab(false);
+              setShowAuthModal(false);
+            }}
             className="absolute right-0 top-0 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#A3A3A3] hover:text-white hover:bg-white/10 transition-colors"
             aria-label="Close"
           >
@@ -295,10 +316,25 @@ export const AuthModal: React.FC = () => {
               ? t('resetPassword')
               : mode === 'pair'
               ? t('linkFromOtherDevice')
+              : authFromAdminTab
+              ? mode === 'register'
+                ? lang === 'fr'
+                  ? 'Inscription Admin'
+                  : 'Admin Sign Up'
+                : lang === 'fr'
+                ? 'Connexion Admin'
+                : 'Admin Sign In'
               : mode === 'register'
               ? t('signUp')
               : t('signIn')}
           </h2>
+          {authFromAdminTab && !savedNotice && mode !== 'pair' && (
+            <p className="mt-1 text-[11px] font-medium text-[#22C55E]">
+              {lang === 'fr'
+                ? 'Portail Administrateur · Utilisez un nom d’utilisateur ou e-mail + mot de passe'
+                : 'Admin Dashboard Portal · Sign in or sign up with username or email'}
+            </p>
+          )}
         </div>
 
         {savedNotice ? (
@@ -308,7 +344,7 @@ export const AuthModal: React.FC = () => {
               <div className="text-sm space-y-1.5">
                 <p className="font-semibold text-white">{t('saveAccountAlert')}</p>
                 <p className="text-xs text-[#B3B3B3]">
-                  Email: <strong className="text-white">{email}</strong>
+                  {t('usernameOrEmail')}: <strong className="text-white">{identifier}</strong>
                 </p>
               </div>
             </div>
@@ -329,13 +365,12 @@ export const AuthModal: React.FC = () => {
                     <>
                       <div>
                         <label className="block text-sm font-medium text-white mb-2">
-                          {lang === 'fr' ? 'Nom Complet' : 'Full Name'}
+                          {lang === 'fr' ? 'Nom Complet (Optionnel)' : 'Full Name (Optional)'}
                         </label>
                         <div className="relative">
                           <User className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                           <input
                             type="text"
-                            required
                             autoComplete="off"
                             value={fullName}
                             onChange={(e) => setFullName(e.target.value)}
@@ -346,7 +381,7 @@ export const AuthModal: React.FC = () => {
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-white mb-2">
-                          {lang === 'fr' ? 'Téléphone Mobile Money' : 'Mobile Money Phone'}
+                          {lang === 'fr' ? 'Téléphone Mobile Money (Optionnel)' : 'Mobile Money Phone (Optional)'}
                         </label>
                         <div className="relative">
                           <Phone className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -365,18 +400,18 @@ export const AuthModal: React.FC = () => {
 
                   <div>
                     <label className="block text-sm font-medium text-white mb-2">
-                      {t('emailAddress')}
+                      {t('usernameOrEmail')}
                     </label>
                     <div className="relative">
                       <Mail className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
-                        type={mode === 'register' ? 'email' : 'text'}
+                        type="text"
                         required
                         autoComplete="off"
                         name="sf_login_identifier"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder={t('enterYourEmail')}
+                        value={identifier}
+                        onChange={(e) => setIdentifier(e.target.value)}
+                        placeholder={t('enterUsernameOrEmail')}
                         className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-4 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914] transition-colors"
                       />
                     </div>
@@ -506,22 +541,22 @@ export const AuthModal: React.FC = () => {
                   <form onSubmit={handleForgotRequest} autoComplete="off" className="space-y-4">
                     <p className="text-xs text-[#A3A3A3] leading-relaxed">
                       {lang === 'fr'
-                        ? 'Entrez votre e-mail enregistré. Vous pourrez réinitialiser via votre téléphone Mobile Money, un code support ou Google.'
-                        : 'Enter your registered email address to verify via Google, your Mobile Money phone number, or a support reset code.'}
+                        ? "Entrez votre nom d'utilisateur ou e-mail enregistré. Vous pourrez réinitialiser via votre téléphone Mobile Money, un code support ou Google."
+                        : 'Enter your registered username or email address to verify via Google, your Mobile Money phone number, or a support reset code.'}
                     </p>
                     <div>
                       <label className="block text-sm font-medium text-white mb-2">
-                        {t('emailAddress')}
+                        {t('usernameOrEmail')}
                       </label>
                       <div className="relative">
                         <Mail className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                         <input
-                          type="email"
+                          type="text"
                           required
                           autoComplete="off"
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          placeholder={t('enterYourEmail')}
+                          value={identifier}
+                          onChange={(e) => setIdentifier(e.target.value)}
+                          placeholder={t('enterUsernameOrEmail')}
                           className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-4 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914]"
                         />
                       </div>
@@ -541,11 +576,11 @@ export const AuthModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        if (!email.includes('@')) {
-                          setError('Enter your email first to receive a Firebase reset email.');
+                        if (!identifier.includes('@')) {
+                          setError('Enter an email address to receive a Firebase reset email.');
                           return;
                         }
-                        triggerFirebasePasswordResetEmail(email)
+                        triggerFirebasePasswordResetEmail(identifier)
                           .then(() => showToast('Password reset email sent if account uses Firebase Auth.'))
                           .catch((err) => setError(err instanceof Error ? err.message : 'Could not send email.'));
                       }}

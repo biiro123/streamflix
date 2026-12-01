@@ -42,6 +42,7 @@ export const AnalyticsModule: React.FC<{
   onExportCsv: () => void;
 }> = ({ overview, onExportCsv }) => {
   const [range, setRange] = useState<'7d' | '30d' | '90d'>('30d');
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const multiplier = range === '7d' ? 0.35 : range === '90d' ? 2.4 : 1;
 
   const watchHours = Math.round(overview.analytics.totalWatchHours * multiplier);
@@ -51,16 +52,16 @@ export const AnalyticsModule: React.FC<{
 
   // Build SVG polyline points for Subscriber Trend area chart
   const svgWidth = 420;
-  const svgHeight = 140;
+  const svgHeight = 148;
   const points = trend.map((pt, i) => {
-    const x = trend.length > 1 ? 16 + (i / (trend.length - 1)) * (svgWidth - 32) : svgWidth / 2;
-    const y = svgHeight - 20 - (pt.count / maxTrend) * (svgHeight - 36);
+    const x = trend.length > 1 ? 20 + (i / (trend.length - 1)) * (svgWidth - 40) : svgWidth / 2;
+    const y = svgHeight - 24 - (pt.count / maxTrend) * (svgHeight - 44);
     return { x, y, label: pt.label, count: pt.count };
   });
   const linePath = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
   const areaPath =
     points.length > 0
-      ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${svgHeight - 16} L ${points[0].x.toFixed(1)} ${svgHeight - 16} Z`
+      ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${svgHeight - 18} L ${points[0].x.toFixed(1)} ${svgHeight - 18} Z`
       : '';
 
   const breakdown = overview.analytics.deviceBandwidthBreakdown;
@@ -72,9 +73,15 @@ export const AnalyticsModule: React.FC<{
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-xl font-bold">Analytics &amp; Reports</h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="font-display text-xl font-bold">Analytics &amp; Reports</h2>
+            <span className="inline-flex items-center gap-1.5 rounded bg-[#22C55E]/15 px-2 py-0.5 text-[11px] font-semibold text-[#22C55E]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] animate-pulse" />
+              Live Active
+            </span>
+          </div>
           <p className="text-xs text-[var(--sf-text-muted)]">
-            Viewing trends, completion rates, subscriber growth, and device bandwidth.
+            Real-time viewing trends, completion rates, subscriber growth, and device bandwidth.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -104,7 +111,7 @@ export const AnalyticsModule: React.FC<{
           <div className="text-xs text-[var(--sf-text-muted)]">Total Watch Time</div>
           <div className="flex items-baseline justify-between mt-1.5">
             <span className="font-mono-num text-2xl font-bold">{watchHours.toLocaleString()}h</span>
-            <span className="text-[11px] font-semibold text-[#22C55E]">+12%</span>
+            <span className="text-[11px] font-semibold text-[#22C55E]">Live +12%</span>
           </div>
         </div>
         <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4">
@@ -115,12 +122,14 @@ export const AnalyticsModule: React.FC<{
           </div>
         </div>
         <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4">
-          <div className="text-xs text-[var(--sf-text-muted)]">At-Risk (Churn)</div>
+          <div className="text-xs text-[var(--sf-text-muted)]">Active Streams Now</div>
           <div className="flex items-baseline justify-between mt-1.5">
-            <span className="font-mono-num text-2xl font-bold text-[#F59E0B]">
-              {overview.analytics.atRiskChurnCount}
+            <span className="font-mono-num text-2xl font-bold text-[#38BDF8]">
+              {overview.metrics.concurrentStreams}
             </span>
-            <span className="text-[11px] font-semibold text-[#F59E0B]">Monitor</span>
+            <span className="text-[11px] font-semibold text-[#F59E0B]">
+              {overview.analytics.atRiskChurnCount} Churn Risk
+            </span>
           </div>
         </div>
         <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4">
@@ -176,7 +185,7 @@ export const AnalyticsModule: React.FC<{
                   <span className="font-mono-num font-semibold">{row.percent}%</span>
                 </div>
                 <div className="h-2.5 rounded-full bg-[var(--sf-bg)] overflow-hidden border border-[var(--sf-border)]">
-                  <div className="h-full bg-[#E50914] rounded-full" style={{ width: `${row.percent}%` }} />
+                  <div className="h-full bg-[#E50914] rounded-full transition-all duration-300" style={{ width: `${row.percent}%` }} />
                 </div>
               </div>
             ))}
@@ -184,10 +193,17 @@ export const AnalyticsModule: React.FC<{
         </div>
       </div>
 
-      {/* Bottom Row: Subscriber Trend Area Chart + Device Donut Chart */}
+      {/* Bottom Row: Interactive Subscriber Trend Area Chart + Device Donut Chart */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
-          <h3 className="font-display text-sm font-bold">Subscriber Trend</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-bold">Subscriber Trend (Live)</h3>
+            <span className="font-mono-num text-xs font-semibold text-[#22C55E]">
+              {hoveredIdx !== null && points[hoveredIdx]
+                ? `${points[hoveredIdx].label}: ${points[hoveredIdx].count} active`
+                : `Now: ${points[points.length - 1]?.count ?? 0} active`}
+            </span>
+          </div>
           <div className="w-full overflow-hidden">
             <svg viewBox={`0 0 ${svgWidth} ${svgHeight}`} className="w-full h-40">
               <defs>
@@ -198,9 +214,31 @@ export const AnalyticsModule: React.FC<{
               </defs>
               {areaPath && <path d={areaPath} fill="url(#sfTrendGrad)" />}
               {linePath && <path d={linePath} fill="none" stroke="#E50914" strokeWidth="2.5" />}
-              {points.map((p) => (
-                <g key={p.label}>
-                  <circle cx={p.x} cy={p.y} r="3.5" fill="#E50914" stroke="#fff" strokeWidth="1" />
+              {points.map((p, idx) => (
+                <g
+                  key={p.label}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredIdx(idx)}
+                  onMouseLeave={() => setHoveredIdx(null)}
+                >
+                  <circle
+                    cx={p.x}
+                    cy={p.y}
+                    r={hoveredIdx === idx ? '5.5' : '3.5'}
+                    fill={hoveredIdx === idx ? '#22C55E' : '#E50914'}
+                    stroke="#fff"
+                    strokeWidth="1.2"
+                  />
+                  <text
+                    x={p.x}
+                    y={Math.max(12, p.y - 8)}
+                    textAnchor="middle"
+                    fill={hoveredIdx === idx ? '#FFFFFF' : '#9CA3AF'}
+                    fontSize="10"
+                    fontWeight={hoveredIdx === idx ? '700' : '500'}
+                  >
+                    {p.count}
+                  </text>
                   <text
                     x={p.x}
                     y={svgHeight - 3}
@@ -242,7 +280,7 @@ export const AnalyticsModule: React.FC<{
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                 <span className="font-mono-num text-sm font-bold">{bandwidthGb} GB</span>
-                <span className="text-[10px] text-[var(--sf-text-muted)]">Total</span>
+                <span className="text-[10px] text-[var(--sf-text-muted)]">Live</span>
               </div>
             </div>
 
@@ -825,11 +863,37 @@ export const SupportModule: React.FC<{
   tickets: SupportTicket[];
   cannedReplies: CannedReply[];
   chatMessages: ChatMessage[];
+  subscribers?: Array<{ id: string; fullName: string; email: string; username?: string }>;
+  initialChatTargetUserId?: string | null;
+  onSelectChatTarget?: (userId: string | null) => void;
   onRefresh: () => Promise<void>;
-  onSendChatReply: (text: string) => Promise<void>;
+  onSendChatReply: (text: string, recipientUserId?: string | null) => Promise<void>;
   showToast: (msg: string) => void;
-}> = ({ adminToken, tickets, cannedReplies, chatMessages, onRefresh, onSendChatReply, showToast }) => {
-  const [subTab, setSubTab] = useState<'tickets' | 'sla' | 'canned' | 'chat'>('tickets');
+}> = ({
+  adminToken,
+  tickets,
+  cannedReplies,
+  chatMessages,
+  subscribers = [],
+  initialChatTargetUserId = null,
+  onSelectChatTarget,
+  onRefresh,
+  onSendChatReply,
+  showToast,
+}) => {
+  const [subTab, setSubTab] = useState<'tickets' | 'sla' | 'canned' | 'chat'>(
+    initialChatTargetUserId ? 'chat' : 'tickets'
+  );
+  const [selectedSubId, setSelectedSubId] = useState<string | null>(initialChatTargetUserId);
+  const [chatSubFilter, setChatSubFilter] = useState('');
+
+  React.useEffect(() => {
+    if (initialChatTargetUserId) {
+      setSelectedSubId(initialChatTargetUserId);
+      setSubTab('chat');
+    }
+  }, [initialChatTargetUserId]);
+
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [catFilter, setCatFilter] = useState('all');
@@ -1283,44 +1347,183 @@ export const SupportModule: React.FC<{
         </div>
       )}
 
-      {subTab === 'chat' && (
-        <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
-          <h3 className="font-display text-sm font-bold flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-[#E50914]" />
-            <span>Customer Support Live Chat Inbox</span>
-          </h3>
-          <div className="h-56 overflow-y-auto rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] p-3 space-y-2 text-xs">
-            {chatMessages.map((m) => (
-              <div key={m.id}>
-                <strong className={m.senderRole === 'admin' ? 'text-[#22C55E]' : 'text-[#E50914]'}>
-                  {m.senderName}:
-                </strong>{' '}
-                <span>{m.text}</span>
+      {subTab === 'chat' && (() => {
+        const activeTargetSub = selectedSubId
+          ? subscribers.find((s) => s.id === selectedSubId) || null
+          : null;
+        const activeThreadId = selectedSubId ? `user-${selectedSubId}` : 'public-support';
+        const threadMessages = chatMessages.filter((m) =>
+          selectedSubId
+            ? m.sessionId === activeThreadId ||
+              m.recipientUserId === selectedSubId ||
+              m.senderUserId === selectedSubId
+            : m.sessionId === 'public-support'
+        );
+        const filteredChatSubs = subscribers.filter((s) => {
+          const q = chatSubFilter.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            s.fullName.toLowerCase().includes(q) ||
+            s.email.toLowerCase().includes(q) ||
+            (s.username && s.username.toLowerCase().includes(q))
+          );
+        });
+        const selectTarget = async (subId: string | null) => {
+          setSelectedSubId(subId);
+          onSelectChatTarget?.(subId);
+          try {
+            await fetch('/api/chat/read', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${adminToken}`,
+              },
+              body: JSON.stringify({ sessionId: subId ? `user-${subId}` : 'public-support' }),
+            });
+          } catch {
+            // ignore
+          }
+        };
+
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Intended Subscriber Selector */}
+            <div className="lg:col-span-4 rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--sf-text-muted)]">
+                  Select Recipient
+                </h3>
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#22C55E]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] animate-pulse" />
+                  Live
+                </span>
               </div>
-            ))}
+              <input
+                type="text"
+                value={chatSubFilter}
+                onChange={(e) => setChatSubFilter(e.target.value)}
+                placeholder="Search subscriber..."
+                className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-1.5 text-xs"
+              />
+              <div className="space-y-1.5 max-h-64 overflow-y-auto">
+                <button
+                  type="button"
+                  onClick={() => selectTarget(null)}
+                  className={`w-full text-left rounded-lg border px-3 py-2 text-xs transition-colors ${
+                    !selectedSubId
+                      ? 'border-[#E50914] bg-[#E50914]/15 font-semibold'
+                      : 'border-[var(--sf-border)] bg-[var(--sf-bg)] hover:border-white/30'
+                  }`}
+                >
+                  <div>Public Support Channel</div>
+                  <div className="text-[11px] text-[var(--sf-text-muted)]">Broadcast &amp; visitor inquiries</div>
+                </button>
+                {filteredChatSubs.map((sub) => {
+                  const subThreadId = `user-${sub.id}`;
+                  const subUnread = chatMessages.filter(
+                    (m) => m.senderRole === 'customer' && !m.read && m.sessionId === subThreadId
+                  ).length;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => selectTarget(sub.id)}
+                      className={`w-full text-left rounded-lg border px-3 py-2 text-xs transition-colors flex items-center justify-between gap-2 ${
+                        selectedSubId === sub.id
+                          ? 'border-[#E50914] bg-[#E50914]/15 font-semibold'
+                          : 'border-[var(--sf-border)] bg-[var(--sf-bg)] hover:border-white/30'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate">{sub.fullName}</div>
+                        <div className="text-[11px] text-[var(--sf-text-muted)] truncate">
+                          {sub.username ? `@${sub.username} · ` : ''}
+                          {sub.email}
+                        </div>
+                      </div>
+                      {subUnread > 0 && (
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#E50914] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                          {subUnread}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Active 2-Way Live Conversation */}
+            <div className="lg:col-span-8 rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-bold flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 text-[#E50914]" />
+                  <span>
+                    {activeTargetSub
+                      ? `Direct Chat: ${activeTargetSub.fullName} (${activeTargetSub.email})`
+                      : 'Public Live Chat Inbox'}
+                  </span>
+                </h3>
+                <span className="text-[11px] text-[#22C55E] font-semibold">
+                  2-Way Instant Delivery
+                </span>
+              </div>
+              <div className="h-56 overflow-y-auto rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] p-3 space-y-2 text-xs">
+                {threadMessages.length === 0 ? (
+                  <div className="text-[var(--sf-text-muted)] text-center py-12">
+                    {activeTargetSub
+                      ? `No messages with ${activeTargetSub.fullName} yet. Send the first direct message below.`
+                      : 'No public messages yet.'}
+                  </div>
+                ) : (
+                  threadMessages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`flex flex-col ${m.senderRole === 'admin' ? 'items-end' : 'items-start'}`}
+                    >
+                      <div
+                        className={`max-w-[82%] rounded-lg px-3 py-2 ${
+                          m.senderRole === 'admin'
+                            ? 'bg-[#E50914] text-white'
+                            : 'bg-[var(--sf-surface)] border border-[var(--sf-border)]'
+                        }`}
+                      >
+                        <div className="text-[10px] font-semibold opacity-80 mb-0.5">
+                          {m.senderName} · {new Date(m.createdAt).toLocaleTimeString()}
+                        </div>
+                        <div>{m.text}</div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!chatText.trim()) return;
+                  await onSendChatReply(chatText, selectedSubId);
+                  setChatText('');
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  placeholder={
+                    activeTargetSub
+                      ? `Send direct message to ${activeTargetSub.fullName}...`
+                      : 'Message public support channel as StreamFlix Admin...'
+                  }
+                  className="flex-1 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                />
+                <button type="submit" className="rounded-lg bg-[#E50914] px-4 py-2 text-xs font-semibold text-white">
+                  Send
+                </button>
+              </form>
+            </div>
           </div>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!chatText.trim()) return;
-              await onSendChatReply(chatText);
-              setChatText('');
-            }}
-            className="flex gap-2"
-          >
-            <input
-              type="text"
-              value={chatText}
-              onChange={(e) => setChatText(e.target.value)}
-              placeholder="Reply to customers as StreamFlix Admin..."
-              className="flex-1 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-            />
-            <button type="submit" className="rounded-lg bg-[#E50914] px-4 py-2 text-xs font-semibold text-white">
-              Send Reply
-            </button>
-          </form>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

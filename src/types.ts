@@ -94,6 +94,7 @@ export interface LinkedDevice {
 export interface UserProfile {
   id: string;
   email: string;
+  username?: string;
   fullName: string;
   phone: string;
   language: Language;
@@ -183,6 +184,9 @@ export interface ChatMessage {
   senderRole: 'customer' | 'admin';
   senderName: string;
   senderEmail?: string;
+  senderUserId?: string;
+  recipientUserId?: string;
+  read?: boolean;
   text: string;
   createdAt: string;
 }

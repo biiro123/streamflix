@@ -62,6 +62,7 @@ export interface DatabaseSchema {
   rolePermissions: Record<StaffRole, string[]>;
   settings: AppSettings;
   titles: TitleItem[];
+  deletedTitleIds?: string[];
   users: StoredUser[];
   activeStreams: Record<string, ActiveStreamSession[]>; // userId -> active sessions
   devicePairTokens: DevicePairToken[];
@@ -766,6 +767,7 @@ function createDefaultDb(): DatabaseSchema {
     rolePermissions: { ...DEFAULT_ROLE_PERMISSIONS },
     settings: INITIAL_SETTINGS,
     titles: INITIAL_TITLES,
+    deletedTitleIds: [],
     users: [],
     activeStreams: {},
     devicePairTokens: [],
@@ -831,6 +833,7 @@ export function loadDb(): DatabaseSchema {
       campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : defaults.campaigns,
       devicePairTokens: Array.isArray(parsed.devicePairTokens) ? parsed.devicePairTokens : [],
       passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
+      deletedTitleIds: Array.isArray(parsed.deletedTitleIds) ? parsed.deletedTitleIds : [],
       adminRecoveryKeyHash: parsed.adminRecoveryKeyHash ?? null,
     };
     if (!hydrated.settings.supportFacebook || hydrated.settings.supportFacebook === 'StreamFlixAfrica') {
@@ -859,6 +862,7 @@ export function sanitizeUser(user: StoredUser): UserProfile {
   return {
     id: user.id,
     email: user.email,
+    username: user.username,
     fullName: user.fullName,
     phone: user.phone,
     language: user.language,

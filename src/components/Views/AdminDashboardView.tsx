@@ -23,8 +23,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
+  auth,
   deleteTitleFromFirestore,
+  fetchPublishedTitlesFromFirestore,
   persistTitleToFirestore,
+  signInWithGooglePopup,
 } from '../../firebase';
 import type {
   AdminOverviewData,
@@ -87,6 +90,8 @@ export const AdminDashboardView: React.FC = () => {
   const [subscribers, setSubscribers] = useState<SubscriberRow[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [selectedChatSubscriberId, setSelectedChatSubscriberId] = useState<string | null>(null);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
 
   // Marketing, Support & Staff states
   const [marketingBanners, setMarketingBanners] = useState<MarketingBanner[]>([]);
@@ -154,7 +159,7 @@ export const AdminDashboardView: React.FC = () => {
 
   const loadAdminData = async (tok: string) => {
     const headers = { Authorization: `Bearer ${tok}` };
-    const [ovRes, catRes, subRes, txRes, chatRes, mktRes, supRes, staffRes] = await Promise.all([
+    const [ovRes, catRes, subRes, txRes, chatRes, mktRes, supRes, staffRes, fTitles] = await Promise.all([
       fetch('/api/admin/overview', { headers }),
       fetch('/api/admin/catalog', { headers }),
       fetch('/api/admin/subscribers', { headers }),
@@ -163,11 +168,24 @@ export const AdminDashboardView: React.FC = () => {
       fetch('/api/admin/marketing', { headers }),
       fetch('/api/admin/support', { headers }),
       fetch('/api/admin/staff', { headers }),
+      fetchPublishedTitlesFromFirestore().catch(() => [] as TitleItem[]),
     ]);
     if (ovRes.ok) setOverview(await ovRes.json());
     if (catRes.ok) {
       const d = await catRes.json();
-      setAdminTitles(d.titles || []);
+      const serverList: TitleItem[] = d.titles || [];
+      const mergedMap = new Map<string, TitleItem>(serverList.map((t) => [t.id, t]));
+      for (const ft of fTitles) {
+        const existing = mergedMap.get(ft.id);
+        if (!existing) {
+          mergedMap.set(ft.id, ft);
+        } else {
+          const exTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+          const ftTime = new Date(ft.updatedAt || ft.createdAt || 0).getTime();
+          if (ftTime > exTime) mergedMap.set(ft.id, ft);
+        }
+      }
+      setAdminTitles(Array.from(mergedMap.values()));
     }
     if (subRes.ok) {
       const d = await subRes.json();
@@ -204,9 +222,25 @@ export const AdminDashboardView: React.FC = () => {
   };
 
   useEffect(() => {
-    if (adminToken) {
-      loadAdminData(adminToken);
-    }
+    if (!adminToken) return;
+    loadAdminData(adminToken);
+    const livePoll = setInterval(async () => {
+      try {
+        const headers = { Authorization: `Bearer ${adminToken}` };
+        const [ovRes, chatRes] = await Promise.all([
+          fetch('/api/admin/overview', { headers }),
+          fetch('/api/chat', { headers }),
+        ]);
+        if (ovRes.ok) setOverview(await ovRes.json());
+        if (chatRes.ok) {
+          const d = await chatRes.json();
+          setChatMessages(d.messages || []);
+        }
+      } catch {
+        // ignore transient polling failure
+      }
+    }, 5000);
+    return () => clearInterval(livePoll);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminToken]);
 
@@ -729,7 +763,7 @@ export const AdminDashboardView: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  const sendAdminReplyText = async (text: string) => {
+  const sendAdminReplyText = async (text: string, recipientUserId?: string | null) => {
     if (!adminToken || !text.trim()) return;
     const res = await fetch('/api/chat', {
       method: 'POST',
@@ -738,13 +772,31 @@ export const AdminDashboardView: React.FC = () => {
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({
-        sessionId: 'public-support',
+        sessionId: recipientUserId ? `user-${recipientUserId}` : 'public-support',
+        recipientUserId: recipientUserId || undefined,
         text,
         asAdmin: true,
       }),
     });
     if (res.ok) {
       await loadAdminData(adminToken);
+    }
+  };
+
+  const syncAllMoviesToCloud = async () => {
+    if (!adminToken) return;
+    setCloudSyncing(true);
+    try {
+      if (!auth.currentUser) {
+        await signInWithGooglePopup();
+      }
+      const results = await Promise.allSettled(adminTitles.map((item) => persistTitleToFirestore(item)));
+      const savedCount = results.filter((r) => r.status === 'fulfilled' && r.value).length;
+      showToast(`Cloud collection synced (${savedCount}/${adminTitles.length} movies backed up across republishing).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Sign in with authorized admin Google account to sync cloud collection.');
+    } finally {
+      setCloudSyncing(false);
     }
   };
 
@@ -1181,7 +1233,31 @@ export const AdminDashboardView: React.FC = () => {
                 </button>
               </form>
 
-              {/* Catalogue Table with Edit & Delete */}
+              {/* Cloud Persistence Bar + Catalogue Table with Edit & Delete */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] px-4 py-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      auth.currentUser ? 'bg-[#22C55E]' : 'bg-[#F59E0B]'
+                    }`}
+                  />
+                  <span>
+                    {auth.currentUser
+                      ? 'Persistent Cloud Collection Active — uploaded movies stay saved across republishing & updates.'
+                      : 'Sync your uploaded movies to Firebase Cloud so they remain preserved after republishing.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={cloudSyncing}
+                  onClick={syncAllMoviesToCloud}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] hover:border-[#22C55E] px-3 py-1.5 font-semibold"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                  <span>{cloudSyncing ? 'Syncing...' : 'Sync All to Cloud'}</span>
+                </button>
+              </div>
+
               <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[var(--sf-border)] text-[var(--sf-text-muted)]">
@@ -1354,6 +1430,17 @@ export const AdminDashboardView: React.FC = () => {
                           </td>
                           <td className="p-3 font-mono-num">{s.activeStreams.length} / 5</td>
                           <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedChatSubscriberId(s.id);
+                                setActiveTab('support');
+                              }}
+                              className="inline-flex items-center gap-1 rounded bg-[#E50914]/15 text-[#E50914] border border-[#E50914]/40 px-2.5 py-1 hover:bg-[#E50914] hover:text-white font-semibold"
+                            >
+                              <MessageSquare className="w-3 h-3" />
+                              <span>Message</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -1536,6 +1623,9 @@ export const AdminDashboardView: React.FC = () => {
               tickets={supportTickets}
               cannedReplies={cannedReplies}
               chatMessages={chatMessages}
+              subscribers={subscribers}
+              initialChatTargetUserId={selectedChatSubscriberId}
+              onSelectChatTarget={setSelectedChatSubscriberId}
               onRefresh={() => loadAdminData(adminToken)}
               onSendChatReply={sendAdminReplyText}
               showToast={showToast}
