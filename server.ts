@@ -515,7 +515,7 @@ async function startServer() {
     });
   });
 
-  // Customer Auth: Register
+  // Unified Auth: Register (automatically detects Owner Admin claim on first setup)
   app.post('/api/auth/register', (req, res) => {
     const { email, password, fullName, phone, language } = req.body || {};
     if (typeof email !== 'string' || typeof password !== 'string' || !email.includes('@') || password.length < 6) {
@@ -557,11 +557,41 @@ async function startServer() {
     };
 
     db.users.push(newUser);
+
+    let adminToken: string | null = null;
+    let adminUsername: string | null = null;
+    let adminStaff: ReturnType<typeof sanitizeStaff> | null = null;
+
+    const envPass = process.env.ADMIN_PASSWORD;
+    const isOwnerEmail = normalizedEmail === 'biiroasadi804@gmail.com';
+    if (isOwnerEmail && !db.adminCredentials && (!envPass || !envPass.trim())) {
+      const recoveryKey = `SF-REC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const ownerStaff = db.staffUsers.find((s) => s.email.toLowerCase() === normalizedEmail) || db.staffUsers[0];
+      const uname = ownerStaff?.username || 'biiroasadi';
+      db.adminCredentials = {
+        username: uname,
+        passwordHash: newUser.passwordHash,
+        updatedAt: new Date().toISOString(),
+      };
+      db.adminRecoveryKeyHash = hashPassword(recoveryKey);
+      if (ownerStaff) {
+        ownerStaff.email = normalizedEmail;
+        ownerStaff.passwordHash = newUser.passwordHash;
+        ownerStaff.fullAccess = true;
+        ownerStaff.active = true;
+        ownerStaff.updatedAt = new Date().toISOString();
+      }
+      adminToken = signToken({ sub: uname, role: 'admin' });
+      adminUsername = uname;
+      adminStaff = ownerStaff ? sanitizeStaff(ownerStaff) : null;
+    }
+
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
       actor: normalizedEmail,
-      action: 'Customer registered',
+      action: adminToken ? 'Owner Admin registered & auto-detected' : 'Customer registered',
       target: newUser.id,
+      ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
     });
     saveDb(db);
@@ -570,23 +600,131 @@ async function startServer() {
     res.status(201).json({
       token,
       user: sanitizeUser(newUser),
-      saveAccountNotice: true,
+      saveAccountNotice: !adminToken,
+      adminToken,
+      adminUsername,
+      adminStaff,
     });
   });
 
-  // Customer Auth: Login
+  // Unified Auth: Login (automatically detects Customer vs Admin Personnel by email/username + password)
   app.post('/api/auth/login', (req, res) => {
-    const { email, password } = req.body || {};
-    if (typeof email !== 'string' || typeof password !== 'string') {
-      return res.status(400).json({ error: 'Email and password are required.' });
+    const rawIdentifier = req.body?.identifier ?? req.body?.email;
+    const { password } = req.body || {};
+    if (typeof rawIdentifier !== 'string' || !rawIdentifier.trim() || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Email or username and password are required.' });
     }
+    const cleanInput = rawIdentifier.trim();
+    const cleanLower = cleanInput.toLowerCase();
     const db = loadDb();
-    const user = db.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+
+    // 1. Check Admin Personnel credentials (env, primary adminCredentials, or active staffUsers)
+    let matchedAdminUsername: string | null = null;
+    let matchedStaff: StoredStaffUser | null = null;
+
+    const envPass = process.env.ADMIN_PASSWORD;
+    const envUser = process.env.ADMIN_USERNAME || 'admin';
+    if (envPass && envPass.trim().length > 0 && cleanLower === envUser.toLowerCase() && password === envPass) {
+      matchedAdminUsername = envUser;
+      matchedStaff = db.staffUsers[0] || null;
+    }
+
+    if (
+      !matchedAdminUsername &&
+      db.adminCredentials &&
+      (cleanLower === db.adminCredentials.username.toLowerCase() || cleanLower === 'biiroasadi804@gmail.com') &&
+      verifyPassword(password, db.adminCredentials.passwordHash)
+    ) {
+      matchedAdminUsername = db.adminCredentials.username;
+      matchedStaff =
+        db.staffUsers.find((s) => s.username.toLowerCase() === db.adminCredentials!.username.toLowerCase()) ||
+        db.staffUsers[0] ||
+        null;
+    }
+
+    if (!matchedAdminUsername) {
+      const staffMatch = db.staffUsers.find(
+        (s) =>
+          s.active &&
+          (s.username.toLowerCase() === cleanLower || s.email.toLowerCase() === cleanLower) &&
+          verifyPassword(password, s.passwordHash)
+      );
+      if (staffMatch) {
+        matchedAdminUsername = staffMatch.username;
+        matchedStaff = staffMatch;
+      }
+    }
+
+    if (matchedAdminUsername) {
+      const adminEmail = (matchedStaff?.email || (cleanLower.includes('@') ? cleanLower : 'biiroasadi804@gmail.com')).toLowerCase();
+      let linkedUser = db.users.find((u) => u.email.toLowerCase() === adminEmail);
+      if (!linkedUser) {
+        linkedUser = {
+          id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+          email: adminEmail,
+          fullName: matchedStaff?.name || matchedAdminUsername,
+          phone: '',
+          language: 'en',
+          privacyShowHistory: true,
+          privacyMarketingConsent: true,
+          linkedDevices: [],
+          passwordHash: hashPassword(password),
+          watchlist: [],
+          history: [],
+          downloads: [],
+          clearedNotificationIds: [],
+          readNotificationIds: [],
+          subscription: {
+            planId: null,
+            status: 'none',
+            startedAt: null,
+            expiresAt: null,
+            autoRenew: false,
+            paymentMethod: null,
+            cycleMovieDownloadsUsed: 0,
+            cycleSeasonDownloadsUsed: 0,
+            downloadedMovieIds: [],
+            downloadedSeasonKeys: [],
+          },
+          createdAt: new Date().toISOString(),
+        };
+        db.users.push(linkedUser);
+      }
+
+      const adminToken = signToken({ sub: matchedAdminUsername, role: 'admin' });
+      const token = signToken({ sub: linkedUser.id, role: 'user' });
+      db.auditLogs.unshift({
+        id: `audit-${Date.now()}`,
+        actor: matchedStaff?.name || matchedAdminUsername,
+        action: 'Admin auto-detected on sign in',
+        target: matchedStaff?.role || 'Owner',
+        details: matchedStaff?.fullAccess ? 'Full-Access Personnel' : 'Admin Console',
+        ipAddress: getClientIp(req),
+        createdAt: new Date().toISOString(),
+      });
+      saveDb(db);
+      return res.json({
+        token,
+        user: sanitizeUser(linkedUser),
+        adminToken,
+        adminUsername: matchedAdminUsername,
+        adminStaff: matchedStaff ? sanitizeStaff(matchedStaff) : null,
+      });
+    }
+
+    // 2. Check Customer accounts
+    const user = db.users.find((u) => u.email.toLowerCase() === cleanLower);
     if (!user || !verifyPassword(password, user.passwordHash)) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
     const token = signToken({ sub: user.id, role: 'user' });
-    res.json({ token, user: sanitizeUser(user) });
+    res.json({
+      token,
+      user: sanitizeUser(user),
+      adminToken: null,
+      adminUsername: null,
+      adminStaff: null,
+    });
   });
 
   // Google Sign-In (verifies Firebase ID token on server via Identity Toolkit)
@@ -754,12 +892,29 @@ async function startServer() {
       });
     }
 
-    user.passwordHash = hashPassword(newPassword);
+    const newHash = hashPassword(newPassword);
+    user.passwordHash = newHash;
     db.passwordResets = db.passwordResets.filter((r) => !(r.email === normalized && r.role === 'user'));
+
+    const matchedAdmin = isEmailAuthorizedAdmin(db, normalized);
+    let adminToken: string | null = null;
+    if (matchedAdmin) {
+      const dbStaff = db.staffUsers.find((s) => s.email.toLowerCase() === normalized);
+      if (dbStaff) {
+        dbStaff.passwordHash = newHash;
+        dbStaff.updatedAt = new Date().toISOString();
+      }
+      if (normalized === 'biiroasadi804@gmail.com' && db.adminCredentials) {
+        db.adminCredentials.passwordHash = newHash;
+        db.adminCredentials.updatedAt = new Date().toISOString();
+      }
+      adminToken = signToken({ sub: matchedAdmin.username, role: 'admin' });
+    }
+
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
       actor: user.email,
-      action: 'Customer password reset completed',
+      action: 'Password reset completed',
       target: user.id,
       details: codeMatches ? 'Verified via support code' : 'Verified via registered phone',
       ipAddress: getClientIp(req),
@@ -768,10 +923,17 @@ async function startServer() {
     saveDb(db);
 
     const token = signToken({ sub: user.id, role: 'user' });
-    res.json({ ok: true, token, user: sanitizeUser(user) });
+    res.json({
+      ok: true,
+      token,
+      user: sanitizeUser(user),
+      adminToken,
+      adminUsername: matchedAdmin?.username || null,
+      adminStaff: matchedAdmin ? sanitizeStaff(matchedAdmin) : null,
+    });
   });
 
-  // Customer Password Reset via Verified Google Identity
+  // Customer/Admin Password Reset via Verified Google Identity
   app.post('/api/auth/reset-password-google', async (req, res) => {
     const { idToken, email, newPassword } = req.body || {};
     if (typeof newPassword !== 'string' || newPassword.length < 6) {
@@ -786,24 +948,87 @@ async function startServer() {
       return res.status(403).json({ error: `Verified Google account (${verified.email}) must match ${targetEmail}.` });
     }
     const db = loadDb();
-    const user = db.users.find((u) => u.email.toLowerCase() === targetEmail);
-    if (!user) {
+    const newHash = hashPassword(newPassword);
+    let user = db.users.find((u) => u.email.toLowerCase() === targetEmail);
+    const matchedAdmin = isEmailAuthorizedAdmin(db, targetEmail);
+
+    if (!user && !matchedAdmin) {
       return res.status(404).json({ error: 'No StreamFlix account found for that email.' });
     }
-    user.passwordHash = hashPassword(newPassword);
+
+    if (!user && matchedAdmin) {
+      user = {
+        id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+        email: targetEmail,
+        fullName: matchedAdmin.name || verified.name,
+        phone: '',
+        language: 'en',
+        authProvider: 'google',
+        privacyShowHistory: true,
+        privacyMarketingConsent: true,
+        linkedDevices: [],
+        passwordHash: newHash,
+        watchlist: [],
+        history: [],
+        downloads: [],
+        clearedNotificationIds: [],
+        readNotificationIds: [],
+        subscription: {
+          planId: null,
+          status: 'none',
+          startedAt: null,
+          expiresAt: null,
+          autoRenew: false,
+          paymentMethod: null,
+          cycleMovieDownloadsUsed: 0,
+          cycleSeasonDownloadsUsed: 0,
+          downloadedMovieIds: [],
+          downloadedSeasonKeys: [],
+        },
+        createdAt: new Date().toISOString(),
+      };
+      db.users.push(user);
+    } else if (user) {
+      user.passwordHash = newHash;
+    }
+
+    let adminToken: string | null = null;
+    if (matchedAdmin) {
+      const dbStaff = db.staffUsers.find((s) => s.email.toLowerCase() === targetEmail);
+      if (dbStaff) {
+        dbStaff.passwordHash = newHash;
+        dbStaff.updatedAt = new Date().toISOString();
+      }
+      if (matchedAdmin.fullAccess) {
+        db.adminCredentials = {
+          username: matchedAdmin.username,
+          passwordHash: newHash,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      adminToken = signToken({ sub: matchedAdmin.username, role: 'admin' });
+    }
+
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
-      actor: user.email,
-      action: 'Customer password reset via Google',
-      target: user.id,
+      actor: targetEmail,
+      action: matchedAdmin ? 'Admin & user password reset via Google' : 'Customer password reset via Google',
+      target: user!.id,
       details: 'Verified Firebase Google identity',
       ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
     });
     saveDb(db);
 
-    const token = signToken({ sub: user.id, role: 'user' });
-    res.json({ ok: true, token, user: sanitizeUser(user) });
+    const token = signToken({ sub: user!.id, role: 'user' });
+    res.json({
+      ok: true,
+      token,
+      user: sanitizeUser(user!),
+      adminToken,
+      adminUsername: matchedAdmin?.username || null,
+      adminStaff: matchedAdmin ? sanitizeStaff(matchedAdmin) : null,
+    });
   });
 
   // Customer Auth: Current Profile & Activity
@@ -2704,10 +2929,12 @@ async function startServer() {
       try {
         const mod = await vite.transformRequest('/@vite/client');
         if (!mod) return next();
-        const patched = mod.code.replace(
-          'transport.connect(createHMRHandler(handleMessage));',
-          '/* HMR WebSocket disabled */'
-        );
+        const patched = mod.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled */'
+          )
+          .replace(/throw new SendBeforeConnectError\([^)]*\);/g, 'return;');
         res.type('application/javascript').send(patched);
       } catch (err) {
         next(err);

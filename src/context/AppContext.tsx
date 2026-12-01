@@ -610,10 +610,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const logoutCustomer = useCallback(() => {
     setUserToken(null);
     setUser(null);
+    setAdminToken(null);
+    setAdminUsername(null);
+    setAdminStaff(null);
     setWatchlist([]);
     setHistory([]);
     setDownloads([]);
     setActiveStreams([]);
+    setPage((prev) => (prev === 'admin' ? 'home' : prev));
     signOutFirebase().catch(() => {});
     showToast(lang === 'fr' ? 'Déconnecté.' : 'Signed out.');
   }, [lang, showToast]);

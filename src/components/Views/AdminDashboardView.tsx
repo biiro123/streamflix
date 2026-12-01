@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Shield,
   Trash2,
   Upload,
   Users,
@@ -26,7 +25,6 @@ import { useApp } from '../../context/AppContext';
 import {
   deleteTitleFromFirestore,
   persistTitleToFirestore,
-  signInWithGooglePopup,
 } from '../../firebase';
 import type {
   AdminOverviewData,
@@ -42,7 +40,6 @@ import type {
   TransactionRecord,
   UserProfile,
 } from '../../types';
-import { GoogleBadgeIcon } from '../AuthModal';
 import { PagePager } from '../PagePager';
 import {
   AdministrationSecurityModule,
@@ -82,20 +79,6 @@ export const AdminDashboardView: React.FC = () => {
     navigate,
     showToast,
   } = useApp();
-
-  const [needsSetup, setNeedsSetup] = useState(false);
-  const [authChecked, setAuthChecked] = useState(false);
-  const [loginUser, setLoginUser] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
-
-  // Admin Forgot Password state
-  const [forgotAdminMode, setForgotAdminMode] = useState(false);
-  const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
-  const [resetAdminUser, setResetAdminUser] = useState('');
-  const [resetAdminPass, setResetAdminPass] = useState('');
-  const [newRecoveryBanner, setNewRecoveryBanner] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [globalSearch, setGlobalSearch] = useState('');
@@ -164,14 +147,10 @@ export const AdminDashboardView: React.FC = () => {
   const [custSearch, setCustSearch] = useState('');
 
   useEffect(() => {
-    fetch('/api/admin/auth/status')
-      .then((r) => r.json())
-      .then((d) => {
-        setNeedsSetup(Boolean(d.needsSetup));
-        setAuthChecked(true);
-      })
-      .catch(() => setAuthChecked(true));
-  }, []);
+    if (!adminToken) {
+      navigate('home');
+    }
+  }, [adminToken, navigate]);
 
   const loadAdminData = async (tok: string) => {
     const headers = { Authorization: `Bearer ${tok}` };
@@ -241,109 +220,6 @@ export const AdminDashboardView: React.FC = () => {
     setCardLabel(settings.cardGatewayLabel);
     setSupportFacebookVal(settings.supportFacebook);
   }, [settings]);
-
-  const handleAdminAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    const endpoint = needsSetup ? '/api/admin/auth/setup' : '/api/admin/auth/login';
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: loginUser, password: loginPass }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setAuthError(data.error || 'Authentication failed');
-      return;
-    }
-    setNeedsSetup(false);
-    setAdminAuth(data.token, data.username, data.staff || null);
-    setLoginPass('');
-    if (data.recoveryKey) {
-      setNewRecoveryBanner(data.recoveryKey);
-    }
-    showToast(`Signed in as Admin: ${data.username} (Free Watch Access Enabled)`);
-  };
-
-  const handleAdminGoogleLogin = async () => {
-    setAuthError(null);
-    setGoogleAuthLoading(true);
-    try {
-      const { idToken } = await signInWithGooglePopup();
-      const res = await fetch('/api/admin/auth/google', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError(data.error || 'Google Admin verification failed.');
-        return;
-      }
-      setNeedsSetup(false);
-      setAdminAuth(data.token, data.username, data.staff || null);
-      showToast(`Admin Google Sign-In verified (${data.staff?.name || data.username})!`);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In cancelled.');
-    } finally {
-      setGoogleAuthLoading(false);
-    }
-  };
-
-  const handleAdminResetViaGoogle = async () => {
-    if (!resetAdminUser || resetAdminUser.trim().length < 3 || resetAdminPass.length < 6) {
-      setAuthError('Enter your new Admin Username (min 3 chars) and Password (min 6 chars) first.');
-      return;
-    }
-    setAuthError(null);
-    setGoogleAuthLoading(true);
-    try {
-      const { idToken } = await signInWithGooglePopup();
-      const res = await fetch('/api/admin/auth/reset-via-google', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          idToken,
-          newUsername: resetAdminUser,
-          newPassword: resetAdminPass,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError(data.error || 'Google recovery failed.');
-        return;
-      }
-      setForgotAdminMode(false);
-      setAdminAuth(data.token, data.username);
-      showToast(`Admin credentials reset via Google! Signed in as ${data.username}`);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google verification cancelled.');
-    } finally {
-      setGoogleAuthLoading(false);
-    }
-  };
-
-  const handleAdminResetWithKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    const res = await fetch('/api/admin/auth/reset-with-code', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recoveryKey: recoveryKeyInput,
-        newUsername: resetAdminUser,
-        newPassword: resetAdminPass,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setAuthError(data.error || 'Invalid recovery key.');
-      return;
-    }
-    setForgotAdminMode(false);
-    setAdminAuth(data.token, data.username);
-    showToast(`Admin credentials reset! Signed in as ${data.username}`);
-  };
 
   const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -873,192 +749,7 @@ export const AdminDashboardView: React.FC = () => {
   };
 
   if (!adminToken) {
-    return (
-      <div className="space-y-8">
-        <div className="max-w-md mx-auto rounded-2xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-6 sm:p-8 shadow-xl">
-          <div className="flex items-center gap-2.5 mb-2">
-            <Shield className="w-6 h-6 text-[#E50914]" />
-            <h1 className="font-display text-xl font-bold">
-              {forgotAdminMode
-                ? 'Reset Admin Password'
-                : needsSetup
-                ? 'Initial Admin Setup'
-                : 'StreamFlix Admin Login'}
-            </h1>
-          </div>
-          <p className="text-xs text-[var(--sf-text-muted)] mb-5">
-            {forgotAdminMode
-              ? 'Reset your Administrator username & password using your authorized Google account or offline Recovery Key.'
-              : needsSetup
-              ? 'First-run setup: Create your primary administrator credentials or sign in with your authorized Google Admin account.'
-              : 'Sign in with Google or your Admin Personnel credentials for full dashboard controls and free access to all movies.'}
-          </p>
-
-          {!authChecked ? (
-            <div className="text-xs text-[var(--sf-text-muted)]">Checking admin status...</div>
-          ) : forgotAdminMode ? (
-            <form onSubmit={handleAdminResetWithKey} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
-                  New Admin Username
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={3}
-                  value={resetAdminUser}
-                  onChange={(e) => setResetAdminUser(e.target.value)}
-                  placeholder="admin"
-                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
-                  New Admin Password (min 6 chars)
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={resetAdminPass}
-                  onChange={(e) => setResetAdminPass(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
-                />
-              </div>
-
-              <button
-                type="button"
-                disabled={googleAuthLoading}
-                onClick={handleAdminResetViaGoogle}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-white hover:bg-white/90 text-[#111111] py-2.5 px-4 text-xs font-semibold min-h-[42px]"
-              >
-                <GoogleBadgeIcon className="w-4 h-4" />
-                <span>{googleAuthLoading ? '...' : 'Verify & Reset via Authorized Google'}</span>
-              </button>
-
-              <div className="flex items-center gap-3 text-[11px] text-[var(--sf-text-muted)]">
-                <div className="h-px flex-1 bg-[var(--sf-border)]" />
-                <span>or use Recovery Key</span>
-                <div className="h-px flex-1 bg-[var(--sf-border)]" />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
-                  Offline Recovery Key (e.g. SF-REC-...)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={recoveryKeyInput}
-                  onChange={(e) => setRecoveryKeyInput(e.target.value.toUpperCase())}
-                  placeholder="SF-REC-XXXXXXXX"
-                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm font-mono-num"
-                />
-              </div>
-
-              {authError && (
-                <div className="rounded-lg border border-[#E50914]/50 bg-[#E50914]/10 px-3 py-2 text-xs text-white">
-                  {authError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[44px]"
-              >
-                Reset Admin Password with Key
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setForgotAdminMode(false);
-                  setAuthError(null);
-                }}
-                className="w-full text-center text-xs text-[var(--sf-text-muted)] hover:text-white"
-              >
-                Back to Admin Login
-              </button>
-            </form>
-          ) : (
-            <div className="space-y-4">
-              <button
-                type="button"
-                disabled={googleAuthLoading}
-                onClick={handleAdminGoogleLogin}
-                className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg bg-white hover:bg-white/90 text-[#111111] py-2.5 px-4 text-sm font-semibold min-h-[44px]"
-              >
-                <GoogleBadgeIcon className="w-4 h-4" />
-                <span>{googleAuthLoading ? '...' : 'Sign In with Google (Admin Personnel)'}</span>
-              </button>
-
-              <div className="flex items-center gap-3 text-[11px] text-[var(--sf-text-muted)]">
-                <div className="h-px flex-1 bg-[var(--sf-border)]" />
-                <span>or username &amp; password</span>
-                <div className="h-px flex-1 bg-[var(--sf-border)]" />
-              </div>
-
-              <form onSubmit={handleAdminAuth} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
-                    Admin Username or Personnel Email
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    minLength={3}
-                    value={loginUser}
-                    onChange={(e) => setLoginUser(e.target.value)}
-                    placeholder="admin"
-                    className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-medium text-[var(--sf-text-muted)]">
-                      Admin Password
-                    </label>
-                    {!needsSetup && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setForgotAdminMode(true);
-                          setAuthError(null);
-                        }}
-                        className="text-xs font-semibold text-[#E50914] hover:underline"
-                      >
-                        Forgot Admin Password?
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={loginPass}
-                    onChange={(e) => setLoginPass(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-                {authError && (
-                  <div className="rounded-lg border border-[#E50914]/50 bg-[#E50914]/10 px-3 py-2 text-xs text-white">
-                    {authError}
-                  </div>
-                )}
-                <button
-                  type="submit"
-                  className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[44px]"
-                >
-                  {needsSetup ? 'Create Admin Account & Enter Dashboard' : 'Sign In to Admin Dashboard'}
-                </button>
-              </form>
-            </div>
-          )}
-        </div>
-        <PagePager current="admin" />
-      </div>
-    );
+    return null;
   }
 
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
@@ -1092,23 +783,6 @@ export const AdminDashboardView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {newRecoveryBanner && (
-        <div className="rounded-xl border border-[#22C55E]/50 bg-[#22C55E]/15 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div>
-            <strong className="text-[#22C55E]">Important — Save Your Admin Recovery Key:</strong>{' '}
-            <span className="font-mono-num text-sm font-bold text-white ml-1">{newRecoveryBanner}</span>
-            <span className="text-[var(--sf-text-muted)] ml-2">(Use this key if you ever forget your Admin password)</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setNewRecoveryBanner(null)}
-            className="rounded border border-white/20 px-3 py-1 font-semibold"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--sf-border)]">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold">StreamFlix Admin Console</h1>
@@ -1151,7 +825,10 @@ export const AdminDashboardView: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setAdminAuth(null, null, null)}
+            onClick={() => {
+              setAdminAuth(null, null, null);
+              navigate('home');
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#E50914]/50 px-3 py-2 text-xs font-semibold text-[#E50914] min-h-[38px]"
           >
             <LogOut className="w-3.5 h-3.5" />

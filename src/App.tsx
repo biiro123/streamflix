@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shield, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { AuthModal, GoogleBadgeIcon } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -94,7 +94,7 @@ const GoogleWelcomeEntry: React.FC = () => {
               }}
               className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-bg)] hover:border-[#E50914] py-2.5 text-xs font-semibold min-h-[42px]"
             >
-              {lang === 'fr' ? 'Connexion Email' : 'Sign In with Email'}
+              {t('signIn')}
             </button>
             <button
               type="button"
@@ -109,7 +109,7 @@ const GoogleWelcomeEntry: React.FC = () => {
           </div>
         </div>
 
-        <div className="pt-2 border-t border-[var(--sf-border)] flex items-center justify-between text-xs text-[var(--sf-text-muted)]">
+        <div className="pt-2 border-t border-[var(--sf-border)] flex items-center justify-center text-xs text-[var(--sf-text-muted)]">
           <button
             type="button"
             onClick={() => {
@@ -121,17 +121,6 @@ const GoogleWelcomeEntry: React.FC = () => {
           >
             {lang === 'fr' ? 'Lier via Code QR' : 'Link Device via QR Code'}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              dismissGoogleWelcome();
-              navigate('admin');
-            }}
-            className="inline-flex items-center gap-1 hover:text-[#E50914]"
-          >
-            <Shield className="w-3.5 h-3.5" />
-            <span>{t('nav_admin')}</span>
-          </button>
         </div>
       </div>
     </div>
@@ -139,7 +128,7 @@ const GoogleWelcomeEntry: React.FC = () => {
 };
 
 const StreamFlixShell: React.FC = () => {
-  const { page, toast } = useApp();
+  const { page, toast, isAdminLoggedIn } = useApp();
 
   const renderPage = () => {
     switch (page) {
@@ -172,7 +161,7 @@ const StreamFlixShell: React.FC = () => {
       case 'account':
         return <AccountView />;
       case 'admin':
-        return <AdminDashboardView />;
+        return isAdminLoggedIn ? <AdminDashboardView /> : <HomeView />;
       default:
         return <HomeView />;
     }

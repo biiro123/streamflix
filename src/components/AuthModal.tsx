@@ -1,7 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, KeyRound, Lock, Mail, Phone, QrCode, User, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Mail,
+  Phone,
+  Smartphone,
+  User,
+  X,
+} from 'lucide-react';
 import { useApp, type AuthModalMode } from '../context/AppContext';
 import { signInWithGooglePopup, triggerFirebasePasswordResetEmail } from '../firebase';
+import { StreamFlixLogo } from './StreamFlixLogo';
 
 export const GoogleBadgeIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -30,6 +43,8 @@ export const AuthModal: React.FC = () => {
     setShowAuthModal,
     authModalInitialMode,
     setCustomerAuth,
+    setAdminAuth,
+    navigate,
     refreshUserState,
     loginWithGoogle,
     googleLoading,
@@ -43,6 +58,8 @@ export const AuthModal: React.FC = () => {
   const [mode, setMode] = useState<AuthModalMode>(authModalInitialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
@@ -58,18 +75,66 @@ export const AuthModal: React.FC = () => {
   // Pair device state
   const [pairCodeInput, setPairCodeInput] = useState(initialPairCode || '');
 
+  // Ensure previous user emails/passwords are never prefilled or shown
   useEffect(() => {
     setMode(authModalInitialMode);
+    setEmail('');
+    setPassword('');
+    setFullName('');
+    setPhone('');
+    setRememberMe(false);
     setError(null);
     setSavedNotice(false);
+    setShowPassword(false);
     setForgotStep('request');
     setForgotInfo(null);
     setVerificationValue('');
     setNewPassword('');
-    if (initialPairCode) setPairCodeInput(initialPairCode);
+    setPairCodeInput(initialPairCode || '');
+    try {
+      window.localStorage.removeItem('sf_remember_email');
+    } catch {
+      // ignore
+    }
   }, [authModalInitialMode, showAuthModal, initialPairCode]);
 
   if (!showAuthModal) return null;
+
+  const applyAuthSession = async (data: {
+    token: string;
+    user: Parameters<typeof setCustomerAuth>[1];
+    adminToken?: string | null;
+    adminUsername?: string | null;
+    adminStaff?: Parameters<typeof setAdminAuth>[2];
+    saveAccountNotice?: boolean;
+  }) => {
+    setCustomerAuth(data.token, data.user);
+    if (data.adminToken) {
+      setAdminAuth(data.adminToken, data.adminUsername || data.user?.email || 'Admin', data.adminStaff || null);
+    } else {
+      setAdminAuth(null, null, null);
+    }
+    await refreshUserState(data.token);
+
+    if (data.adminToken) {
+      setShowAuthModal(false);
+      navigate('admin');
+      showToast(
+        lang === 'fr'
+          ? 'Accès Administrateur détecté et activé (lecture gratuite débloquée).'
+          : 'Admin access detected! Admin Console & free watching unlocked.'
+      );
+      return;
+    }
+
+    if (mode === 'register' && data.saveAccountNotice) {
+      setSavedNotice(true);
+      showToast(t('saveAccountAlert'));
+    } else {
+      setShowAuthModal(false);
+      showToast(lang === 'fr' ? 'Connexion réussie !' : 'Welcome back to StreamFlix!');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,8 +144,8 @@ export const AuthModal: React.FC = () => {
       const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const payload =
         mode === 'register'
-          ? { email, password, fullName, phone, language: lang }
-          : { email, password };
+          ? { email: email.trim(), password, fullName: fullName.trim(), phone: phone.trim(), language: lang }
+          : { identifier: email.trim(), email: email.trim(), password, rememberMe };
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -93,16 +158,8 @@ export const AuthModal: React.FC = () => {
         return;
       }
 
-      setCustomerAuth(data.token, data.user);
-      await refreshUserState(data.token);
-
-      if (mode === 'register' && data.saveAccountNotice) {
-        setSavedNotice(true);
-        showToast(t('saveAccountAlert'));
-      } else {
-        setShowAuthModal(false);
-        showToast(lang === 'fr' ? 'Connexion réussie !' : 'Welcome back to StreamFlix!');
-      }
+      setPassword('');
+      await applyAuthSession(data);
     } catch {
       setError('Network error. Please try again.');
     } finally {
@@ -118,7 +175,7 @@ export const AuthModal: React.FC = () => {
       const res = await fetch('/api/auth/forgot-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: email.trim() }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -143,7 +200,7 @@ export const AuthModal: React.FC = () => {
       const res = await fetch('/api/auth/reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, verificationValue, newPassword }),
+        body: JSON.stringify({ email: email.trim(), verificationValue, newPassword }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -151,14 +208,9 @@ export const AuthModal: React.FC = () => {
         setLoading(false);
         return;
       }
-      setCustomerAuth(data.token, data.user);
-      await refreshUserState(data.token);
-      setShowAuthModal(false);
-      showToast(
-        lang === 'fr'
-          ? 'Mot de passe réinitialisé et connecté !'
-          : 'Password updated! You are now signed in.'
-      );
+      setNewPassword('');
+      setVerificationValue('');
+      await applyAuthSession(data);
     } catch {
       setError('Network error resetting password.');
     } finally {
@@ -190,14 +242,8 @@ export const AuthModal: React.FC = () => {
         setLoading(false);
         return;
       }
-      setCustomerAuth(data.token, data.user);
-      await refreshUserState(data.token);
-      setShowAuthModal(false);
-      showToast(
-        lang === 'fr'
-          ? 'Mot de passe réinitialisé via Google !'
-          : 'Password reset verified via Google! Signed in.'
-      );
+      setNewPassword('');
+      await applyAuthSession(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google verification cancelled.');
     } finally {
@@ -216,15 +262,31 @@ export const AuthModal: React.FC = () => {
     }
   };
 
+  const switchMode = (next: AuthModalMode) => {
+    setMode(next);
+    setEmail('');
+    setPassword('');
+    setError(null);
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
-      <div className="my-auto w-full max-w-md rounded-2xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-6 text-[var(--sf-text)] shadow-2xl">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-xl font-bold">
+      <div className="my-auto w-full max-w-md rounded-2xl border border-white/10 bg-[#121212] p-6 sm:p-7 text-white shadow-2xl">
+        <div className="relative flex flex-col items-center text-center mb-5 pt-1">
+          <button
+            type="button"
+            onClick={() => setShowAuthModal(false)}
+            className="absolute right-0 top-0 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#A3A3A3] hover:text-white hover:bg-white/10 transition-colors"
+            aria-label="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <StreamFlixLogo whiteText className="mb-2" />
+          <h2 className="font-display text-xl font-bold text-white">
             {savedNotice
               ? lang === 'fr'
                 ? 'Compte Créé'
@@ -232,23 +294,15 @@ export const AuthModal: React.FC = () => {
               : mode === 'forgot'
               ? t('resetPassword')
               : mode === 'pair'
-              ? t('pairDevice')
+              ? t('linkFromOtherDevice')
               : mode === 'register'
-              ? t('register')
+              ? t('signUp')
               : t('signIn')}
           </h2>
-          <button
-            type="button"
-            onClick={() => setShowAuthModal(false)}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-white/10"
-            aria-label="Close"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         {savedNotice ? (
-          <div className="mt-5 space-y-4">
+          <div className="mt-2 space-y-4">
             <div className="rounded-xl border border-[#22C55E]/40 bg-[#22C55E]/10 p-4 flex items-start gap-3">
               <CheckCircle2 className="w-5 h-5 text-[#22C55E] shrink-0 mt-0.5" />
               <div className="text-sm space-y-1.5">
@@ -261,7 +315,7 @@ export const AuthModal: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAuthModal(false)}
-              className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[44px]"
+              className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[46px]"
             >
               {lang === 'fr' ? 'Continuer sur StreamFlix' : 'Continue to StreamFlix'}
             </button>
@@ -269,81 +323,40 @@ export const AuthModal: React.FC = () => {
         ) : (
           <>
             {(mode === 'login' || mode === 'register') && (
-              <>
-                <button
-                  type="button"
-                  disabled={googleLoading}
-                  onClick={() => loginWithGoogle()}
-                  className="mt-4 w-full inline-flex items-center justify-center gap-2.5 rounded-lg border border-white/20 bg-white text-[#111111] hover:bg-white/90 disabled:opacity-60 py-2.5 px-4 text-sm font-semibold transition-colors min-h-[44px]"
-                >
-                  <GoogleBadgeIcon className="w-4 h-4" />
-                  <span>{googleLoading ? '...' : t('continueWithGoogle')}</span>
-                </button>
-
-                <div className="my-4 flex items-center gap-3 text-[11px] text-[var(--sf-text-muted)]">
-                  <div className="h-px flex-1 bg-[var(--sf-border)]" />
-                  <span>{lang === 'fr' ? 'ou avec e-mail' : 'or with email'}</span>
-                  <div className="h-px flex-1 bg-[var(--sf-border)]" />
-                </div>
-
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[var(--sf-bg)] border border-[var(--sf-border)]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('login');
-                      setError(null);
-                    }}
-                    className={`py-2 text-xs font-semibold rounded-md transition-colors ${
-                      mode === 'login' ? 'bg-[#E50914] text-white' : 'text-[var(--sf-text-muted)]'
-                    }`}
-                  >
-                    {t('signIn')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('register');
-                      setError(null);
-                    }}
-                    className={`py-2 text-xs font-semibold rounded-md transition-colors ${
-                      mode === 'register' ? 'bg-[#E50914] text-white' : 'text-[var(--sf-text-muted)]'
-                    }`}
-                  >
-                    {t('register')}
-                  </button>
-                </div>
-
-                <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+              <div>
+                <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
                   {mode === 'register' && (
                     <>
                       <div>
-                        <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                        <label className="block text-sm font-medium text-white mb-2">
                           {lang === 'fr' ? 'Nom Complet' : 'Full Name'}
                         </label>
                         <div className="relative">
-                          <User className="w-4 h-4 text-[var(--sf-text-muted)] absolute left-3 top-3" />
+                          <User className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                           <input
                             type="text"
                             required
+                            autoComplete="off"
                             value={fullName}
                             onChange={(e) => setFullName(e.target.value)}
                             placeholder="Jean Mukasa"
-                            className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#E50914]"
+                            className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-4 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914] transition-colors"
                           />
                         </div>
                       </div>
                       <div>
-                        <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                        <label className="block text-sm font-medium text-white mb-2">
                           {lang === 'fr' ? 'Téléphone Mobile Money' : 'Mobile Money Phone'}
                         </label>
                         <div className="relative">
-                          <Phone className="w-4 h-4 text-[var(--sf-text-muted)] absolute left-3 top-3" />
+                          <Phone className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                           <input
                             type="tel"
+                            autoComplete="off"
                             value={phone}
                             onChange={(e) => setPhone(e.target.value)}
                             placeholder="0778612875"
-                            className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#E50914]"
+                            className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-4 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914] transition-colors"
                           />
                         </div>
                       </div>
@@ -351,53 +364,82 @@ export const AuthModal: React.FC = () => {
                   )}
 
                   <div>
-                    <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
-                      Email
+                    <label className="block text-sm font-medium text-white mb-2">
+                      {t('emailAddress')}
                     </label>
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-[var(--sf-text-muted)] absolute left-3 top-3" />
+                      <Mail className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
-                        type="email"
+                        type={mode === 'register' ? 'email' : 'text'}
                         required
+                        autoComplete="off"
+                        name="sf_login_identifier"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder="you@example.com"
-                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#E50914]"
+                        placeholder={t('enterYourEmail')}
+                        className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-4 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914] transition-colors"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-medium text-[var(--sf-text-muted)]">
-                        {lang === 'fr' ? 'Mot de passe (min 6 caractères)' : 'Password (min 6 characters)'}
-                      </label>
-                      {mode === 'login' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMode('forgot');
-                            setError(null);
-                          }}
-                          className="text-xs font-semibold text-[#E50914] hover:underline"
-                        >
-                          {t('forgotPassword')}
-                        </button>
-                      )}
-                    </div>
+                    <label className="block text-sm font-medium text-white mb-2">
+                      {t('passwordLabel')}
+                    </label>
                     <div className="relative">
-                      <Lock className="w-4 h-4 text-[var(--sf-text-muted)] absolute left-3 top-3" />
+                      <Lock className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
-                        type="password"
+                        type={showPassword ? 'text' : 'password'}
                         required
                         minLength={6}
+                        autoComplete="new-password"
+                        name="sf_login_secret"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-[#E50914]"
+                        placeholder={t('enterYourPassword')}
+                        className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-11 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914] transition-colors"
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-md text-[#A3A3A3] hover:text-white transition-colors"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
                     </div>
                   </div>
+
+                  {mode === 'login' && (
+                    <div className="flex items-center justify-between pt-0.5">
+                      <label className="inline-flex items-center gap-2.5 cursor-pointer select-none min-h-[36px]">
+                        <input
+                          type="checkbox"
+                          checked={rememberMe}
+                          onChange={(e) => setRememberMe(e.target.checked)}
+                          className="sr-only"
+                        />
+                        <span
+                          className={`w-4 h-4 rounded-[3px] border flex items-center justify-center transition-colors ${
+                            rememberMe
+                              ? 'bg-[#E50914] border-[#E50914]'
+                              : 'bg-white border-white/80'
+                          }`}
+                        >
+                          {rememberMe && <Check className="w-3 h-3 text-white stroke-[3]" />}
+                        </span>
+                        <span className="text-sm text-white">{t('rememberMe')}</span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => switchMode('forgot')}
+                        className="text-sm font-medium text-[#E50914] hover:underline min-h-[36px] flex items-center"
+                      >
+                        {t('forgotPassword')}
+                      </button>
+                    </div>
+                  )}
 
                   {error && (
                     <div className="rounded-lg border border-[#E50914]/50 bg-[#E50914]/10 px-3 py-2 text-xs text-white">
@@ -408,54 +450,79 @@ export const AuthModal: React.FC = () => {
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] disabled:opacity-60 py-3 text-sm font-semibold text-white transition-colors min-h-[44px]"
+                    className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] disabled:opacity-60 py-3 text-sm font-semibold text-white transition-colors min-h-[46px]"
                   >
-                    {loading ? '...' : mode === 'register' ? t('register') : t('signIn')}
+                    {loading ? '...' : mode === 'register' ? t('signUp') : t('signIn')}
                   </button>
-
-                  <div className="pt-1 text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMode('pair');
-                        setError(null);
-                      }}
-                      className="inline-flex items-center gap-1.5 text-xs text-[var(--sf-text-muted)] hover:text-[var(--sf-text)]"
-                    >
-                      <QrCode className="w-3.5 h-3.5 text-[#E50914]" />
-                      <span>
-                        {lang === 'fr'
-                          ? 'Connecter un appareil avec un code QR'
-                          : 'Link this device with a QR pairing code'}
-                      </span>
-                    </button>
-                  </div>
                 </form>
-              </>
+
+                <div className="my-5 flex items-center gap-3 text-xs text-[#A3A3A3]">
+                  <div className="h-px flex-1 bg-white/15" />
+                  <span>{t('orContinueWith')}</span>
+                  <div className="h-px flex-1 bg-white/15" />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={googleLoading}
+                  onClick={() => loginWithGoogle()}
+                  className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-[#161616] hover:bg-white/5 disabled:opacity-60 py-3 px-4 text-sm font-semibold text-white transition-colors min-h-[46px]"
+                >
+                  <GoogleBadgeIcon className="w-4 h-4" />
+                  <span>{googleLoading ? '...' : 'Google'}</span>
+                </button>
+
+                <div className="my-5 flex items-center gap-3 text-xs text-[#A3A3A3]">
+                  <div className="h-px flex-1 bg-white/15" />
+                  <span>{t('youCanAlso')}</span>
+                  <div className="h-px flex-1 bg-white/15" />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => switchMode('pair')}
+                  className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-[#161616] hover:bg-white/5 py-3 px-4 text-sm font-semibold text-white transition-colors min-h-[46px]"
+                >
+                  <Smartphone className="w-4 h-4 text-[#E50914]" />
+                  <span>{t('linkFromOtherDevice')}</span>
+                </button>
+
+                <p className="mt-6 text-center text-sm text-[#A3A3A3]">
+                  {mode === 'login' ? t('dontHaveAccount') : t('alreadyHaveAccount')}{' '}
+                  <button
+                    type="button"
+                    onClick={() => switchMode(mode === 'login' ? 'register' : 'login')}
+                    className="font-semibold text-[#E50914] hover:underline"
+                  >
+                    {mode === 'login' ? t('signUp') : t('signIn')}
+                  </button>
+                </p>
+              </div>
             )}
 
             {mode === 'forgot' && (
-              <div className="mt-4 space-y-4">
+              <div className="mt-2 space-y-4">
                 {forgotStep === 'request' ? (
-                  <form onSubmit={handleForgotRequest} className="space-y-3.5">
-                    <p className="text-xs text-[var(--sf-text-muted)]">
+                  <form onSubmit={handleForgotRequest} autoComplete="off" className="space-y-4">
+                    <p className="text-xs text-[#A3A3A3] leading-relaxed">
                       {lang === 'fr'
                         ? 'Entrez votre e-mail enregistré. Vous pourrez réinitialiser via votre téléphone Mobile Money, un code support ou Google.'
                         : 'Enter your registered email address to verify via Google, your Mobile Money phone number, or a support reset code.'}
                     </p>
                     <div>
-                      <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
-                        Email
+                      <label className="block text-sm font-medium text-white mb-2">
+                        {t('emailAddress')}
                       </label>
                       <div className="relative">
-                        <Mail className="w-4 h-4 text-[var(--sf-text-muted)] absolute left-3 top-3" />
+                        <Mail className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                         <input
                           type="email"
                           required
+                          autoComplete="off"
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
-                          placeholder="you@example.com"
-                          className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] pl-9 pr-3 py-2.5 text-sm"
+                          placeholder={t('enterYourEmail')}
+                          className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-4 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914]"
                         />
                       </div>
                     </div>
@@ -467,7 +534,7 @@ export const AuthModal: React.FC = () => {
                     <button
                       type="submit"
                       disabled={loading}
-                      className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-2.5 text-sm font-semibold text-white min-h-[44px]"
+                      className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[46px]"
                     >
                       {loading ? '...' : lang === 'fr' ? 'Continuer' : 'Continue Reset'}
                     </button>
@@ -482,33 +549,42 @@ export const AuthModal: React.FC = () => {
                           .then(() => showToast('Password reset email sent if account uses Firebase Auth.'))
                           .catch((err) => setError(err instanceof Error ? err.message : 'Could not send email.'));
                       }}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] py-2 text-xs font-semibold text-[var(--sf-text-muted)] hover:text-white"
+                      className="w-full rounded-lg border border-white/15 bg-[#161616] hover:bg-white/5 py-2.5 text-xs font-semibold text-[#A3A3A3] hover:text-white min-h-[44px]"
                     >
                       {lang === 'fr' ? 'Envoyer un e-mail de réinitialisation' : 'Send Firebase Reset Email'}
                     </button>
                   </form>
                 ) : (
-                  <form onSubmit={handleResetWithCodeOrPhone} className="space-y-3.5">
+                  <form onSubmit={handleResetWithCodeOrPhone} autoComplete="off" className="space-y-4">
                     {forgotInfo && (
                       <div className="rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/10 p-3 text-xs text-white">
                         {forgotInfo}
                       </div>
                     )}
                     <div>
-                      <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                      <label className="block text-sm font-medium text-white mb-2">
                         {lang === 'fr' ? 'Nouveau mot de passe (min 6)' : 'New Password (min 6 chars)'}
                       </label>
                       <div className="relative">
-                        <Lock className="w-4 h-4 text-[var(--sf-text-muted)] absolute left-3 top-3" />
+                        <Lock className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                         <input
-                          type="password"
+                          type={showPassword ? 'text' : 'password'}
                           required
                           minLength={6}
+                          autoComplete="new-password"
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder="••••••••"
-                          className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] pl-9 pr-3 py-2.5 text-sm"
+                          placeholder={t('enterYourPassword')}
+                          className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-11 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914]"
                         />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-md text-[#A3A3A3] hover:text-white"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
                       </div>
                     </div>
 
@@ -516,7 +592,7 @@ export const AuthModal: React.FC = () => {
                       type="button"
                       disabled={loading}
                       onClick={handleResetViaGoogle}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-white/20 bg-white text-[#111111] hover:bg-white/90 py-2.5 text-xs font-semibold min-h-[42px]"
+                      className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-[#161616] hover:bg-white/5 py-3 text-sm font-semibold text-white min-h-[46px]"
                     >
                       <GoogleBadgeIcon className="w-4 h-4" />
                       <span>
@@ -524,27 +600,28 @@ export const AuthModal: React.FC = () => {
                       </span>
                     </button>
 
-                    <div className="flex items-center gap-3 text-[11px] text-[var(--sf-text-muted)]">
-                      <div className="h-px flex-1 bg-[var(--sf-border)]" />
+                    <div className="flex items-center gap-3 text-xs text-[#A3A3A3]">
+                      <div className="h-px flex-1 bg-white/15" />
                       <span>{lang === 'fr' ? 'ou téléphone / code support' : 'or phone / support code'}</span>
-                      <div className="h-px flex-1 bg-[var(--sf-border)]" />
+                      <div className="h-px flex-1 bg-white/15" />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                      <label className="block text-sm font-medium text-white mb-2">
                         {lang === 'fr'
                           ? 'Téléphone enregistré OU code à 6 chiffres'
                           : 'Registered Phone OR 6-Digit Support Code'}
                       </label>
                       <div className="relative">
-                        <KeyRound className="w-4 h-4 text-[var(--sf-text-muted)] absolute left-3 top-3" />
+                        <KeyRound className="w-4 h-4 text-[#8C8C8C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                         <input
                           type="text"
                           required
+                          autoComplete="off"
                           value={verificationValue}
                           onChange={(e) => setVerificationValue(e.target.value)}
                           placeholder="0778612875 or 123456"
-                          className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] pl-9 pr-3 py-2.5 text-sm"
+                          className="w-full rounded-lg border border-white/15 bg-[#121212] pl-10 pr-4 py-3 text-sm text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914]"
                         />
                       </div>
                     </div>
@@ -558,7 +635,7 @@ export const AuthModal: React.FC = () => {
                     <button
                       type="submit"
                       disabled={loading}
-                      className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-2.5 text-sm font-semibold text-white min-h-[44px]"
+                      className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[46px]"
                     >
                       {loading ? '...' : t('resetPassword')}
                     </button>
@@ -567,11 +644,8 @@ export const AuthModal: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setError(null);
-                  }}
-                  className="w-full text-center text-xs text-[var(--sf-text-muted)] hover:text-white"
+                  onClick={() => switchMode('login')}
+                  className="w-full text-center text-sm text-[#A3A3A3] hover:text-white pt-1"
                 >
                   {lang === 'fr' ? 'Retour à la connexion' : 'Back to Sign In'}
                 </button>
@@ -579,23 +653,24 @@ export const AuthModal: React.FC = () => {
             )}
 
             {mode === 'pair' && (
-              <form onSubmit={handlePairSubmit} className="mt-4 space-y-4">
-                <p className="text-xs text-[var(--sf-text-muted)]">
+              <form onSubmit={handlePairSubmit} autoComplete="off" className="mt-2 space-y-4">
+                <p className="text-xs text-[#A3A3A3] leading-relaxed">
                   {lang === 'fr'
                     ? 'Ouvrez Mon Compte sur votre téléphone principal pour générer un code QR, puis scannez-le ou saisissez le code ci-dessous.'
                     : 'Open My Account on your signed-in device to generate a QR code, or enter the 6-character pairing code below to link this device instantly.'}
                 </p>
                 <div>
-                  <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                  <label className="block text-sm font-medium text-white mb-2">
                     {t('enterPairCode')}
                   </label>
                   <input
                     type="text"
                     required
+                    autoComplete="off"
                     value={pairCodeInput}
                     onChange={(e) => setPairCodeInput(e.target.value.toUpperCase())}
                     placeholder="SF1A2B"
-                    className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-center font-mono-num text-lg tracking-widest uppercase"
+                    className="w-full rounded-lg border border-white/15 bg-[#121212] px-4 py-3 text-center font-mono-num text-lg tracking-widest uppercase text-white placeholder:text-[#8C8C8C] focus:outline-none focus:border-[#E50914]"
                   />
                 </div>
                 {error && (
@@ -606,17 +681,14 @@ export const AuthModal: React.FC = () => {
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-2.5 text-sm font-semibold text-white min-h-[44px]"
+                  className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[46px]"
                 >
                   {loading ? '...' : t('pairDevice')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setError(null);
-                  }}
-                  className="w-full text-center text-xs text-[var(--sf-text-muted)] hover:text-white"
+                  onClick={() => switchMode('login')}
+                  className="w-full text-center text-sm text-[#A3A3A3] hover:text-white pt-1"
                 >
                   {lang === 'fr' ? 'Retour à la connexion' : 'Back to Sign In'}
                 </button>

@@ -21,7 +21,6 @@ import {
   User,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { GoogleBadgeIcon } from '../AuthModal';
 import { PagePager } from '../PagePager';
 import { TitleCard } from '../TitleCard';
 
@@ -430,8 +429,6 @@ export const AccountView: React.FC = () => {
     logoutCustomer,
     refreshUserState,
     setCustomerAuth,
-    loginWithGoogle,
-    googleLoading,
     navigate,
     lang,
     setLang,
@@ -500,17 +497,8 @@ export const AccountView: React.FC = () => {
           <User className="w-10 h-10 text-[#E50914] mx-auto" />
           <h2 className="font-display text-xl font-bold">StreamFlix Account</h2>
           <p className="text-sm text-[var(--sf-text-muted)]">
-            Register or sign in with Google to manage your subscription, QR-linked TVs &amp; devices, 5 simultaneous stream devices, and offline downloads.
+            Sign in or register to manage your subscription, QR-linked TVs &amp; devices, 5 simultaneous stream devices, and offline downloads.
           </p>
-          <button
-            type="button"
-            disabled={googleLoading}
-            onClick={() => loginWithGoogle()}
-            className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg bg-white hover:bg-white/90 text-[#111111] px-5 py-2.5 text-sm font-semibold min-h-[44px]"
-          >
-            <GoogleBadgeIcon className="w-4 h-4" />
-            <span>{googleLoading ? '...' : t('continueWithGoogle')}</span>
-          </button>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <button
               type="button"

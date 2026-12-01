@@ -2,9 +2,10 @@ import React from 'react';
 
 interface StreamFlixLogoProps {
   className?: string;
+  whiteText?: boolean;
 }
 
-export const StreamFlixLogo: React.FC<StreamFlixLogoProps> = ({ className = '' }) => {
+export const StreamFlixLogo: React.FC<StreamFlixLogoProps> = ({ className = '', whiteText = false }) => {
   return (
     <span className={`inline-flex items-center gap-2 select-none whitespace-nowrap shrink-0 ${className}`}>
       <svg
@@ -20,7 +21,7 @@ export const StreamFlixLogo: React.FC<StreamFlixLogoProps> = ({ className = '' }
         <path d="M11.5 8.5L23.5 16L11.5 23.5V8.5Z" fill="#FFFFFF" />
       </svg>
       <span className="font-display text-xl font-extrabold tracking-tight">
-        <span className="text-[var(--sf-text)]">Stream</span>
+        <span className={whiteText ? 'text-white' : 'text-[var(--sf-text)]'}>Stream</span>
         <span className="text-[#E50914]">Flix</span>
       </span>
     </span>
