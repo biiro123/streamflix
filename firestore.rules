@@ -1,0 +1,340 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL PRIMITIVES ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedEmail() && request.auth.uid == userId;
+    }
+
+    function isBootstrapOwnerEmail() {
+      return isVerifiedEmail() && request.auth.token.email == 'biiroasadi804@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapOwnerEmail() ||
+        (isVerifiedEmail() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // ==================== ENTITY VALIDATION BLUEPRINTS ====================
+    function isValidTitle(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'titleFr', 'type', 'vjName', 'year', 'duration',
+          'ageRating', 'tags', 'cast', 'language', 'subtitles', 'synopsis',
+          'synopsisFr', 'posterUrl', 'backdropUrl', 'videoUrl', 'isFree',
+          'isFeatured', 'status', 'views', 'sizeMb', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'titleFr', 'type', 'vjName', 'year', 'duration',
+          'ageRating', 'tags', 'cast', 'language', 'subtitles', 'synopsis',
+          'synopsisFr', 'posterUrl', 'backdropUrl', 'videoUrl', 'isFree',
+          'isFeatured', 'status', 'seasons', 'views', 'sizeMb', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isStringBounded(data.title, 1, 200)
+        && isStringBounded(data.titleFr, 1, 200)
+        && data.type in ['movie', 'series']
+        && isStringBounded(data.vjName, 1, 80)
+        && data.year is int && data.year >= 1900 && data.year <= 2100
+        && isStringBounded(data.duration, 1, 60)
+        && isStringBounded(data.ageRating, 1, 20)
+        && isValidStringArray(data.tags, 20)
+        && isValidStringArray(data.cast, 25)
+        && isStringBounded(data.language, 1, 80)
+        && isValidStringArray(data.subtitles, 10)
+        && isStringBounded(data.synopsis, 1, 2000)
+        && isStringBounded(data.synopsisFr, 1, 2000)
+        && isStringBounded(data.posterUrl, 1, 260000)
+        && isStringBounded(data.backdropUrl, 1, 260000)
+        && isStringBounded(data.videoUrl, 0, 1024)
+        && data.isFree is bool
+        && data.isFeatured is bool
+        && data.status in ['published', 'draft', 'processing', 'scheduled', 'archived']
+        && (!('seasons' in data) || (data.seasons is list && data.seasons.size() <= 50))
+        && data.views is int && data.views >= 0
+        && data.sizeMb is int && data.sizeMb >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPublic(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'language', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'language', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isStringBounded(data.displayName, 1, 120)
+        && data.language in ['en', 'fr']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'phone', 'subscriptionPlan', 'subscriptionStatus', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'subscriptionPlan', 'subscriptionStatus', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isStringBounded(data.email, 3, 160)
+        && isStringBounded(data.phone, 0, 40)
+        && isStringBounded(data.subscriptionPlan, 0, 40)
+        && data.subscriptionStatus in ['active', 'cancelled', 'expired', 'none']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'fullAccess', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'fullAccess', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == adminUid
+        && isStringBounded(data.email, 3, 160)
+        && isStringBounded(data.role, 1, 60)
+        && data.fullAccess is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['id', 'userId', 'customerName', 'subject', 'category', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'customerName', 'subject', 'category', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isStringBounded(data.customerName, 1, 120)
+        && isStringBounded(data.subject, 1, 200)
+        && isStringBounded(data.category, 1, 60)
+        && data.status in ['open', 'in_progress', 'waiting', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBanner(data) {
+      return data.keys().hasAll(['id', 'title', 'subtitle', 'imageUrl', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'subtitle', 'imageUrl', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isStringBounded(data.title, 1, 160)
+        && isStringBounded(data.subtitle, 1, 240)
+        && isStringBounded(data.imageUrl, 1, 2048)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDiscountCode(data) {
+      return data.keys().hasAll(['id', 'code', 'discountPercent', 'usageCount', 'maxUses', 'active', 'expiresAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'discountPercent', 'usageCount', 'maxUses', 'active', 'expiresAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isStringBounded(data.code, 2, 40)
+        && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.discountPercent is int && data.discountPercent >= 1 && data.discountPercent <= 95
+        && data.usageCount is int && data.usageCount >= 0
+        && data.maxUses is int && data.maxUses >= 1
+        && data.active is bool
+        && isStringBounded(data.expiresAt, 1, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actor', 'action', 'details', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actor', 'action', 'details', 'createdAt'])
+        && isValidId(data.id)
+        && isStringBounded(data.actor, 1, 160)
+        && isStringBounded(data.action, 1, 240)
+        && isStringBounded(data.details, 0, 500)
+        && data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // Connection test path verified on startup
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Persistent Catalog Titles
+    match /titles/{titleId} {
+      allow get: if isValidId(titleId) && (existing().status == 'published' || isAdmin());
+      allow list: if resource.data.status == 'published' || isBootstrapOwnerEmail();
+      allow create: if isValidId(titleId)
+        && isValidTitle(incoming())
+        && incoming().id == titleId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(titleId)
+        && isValidTitle(incoming())
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'titleFr', 'type', 'vjName', 'year', 'duration',
+          'ageRating', 'tags', 'cast', 'language', 'subtitles', 'synopsis',
+          'synopsisFr', 'posterUrl', 'backdropUrl', 'videoUrl', 'isFree',
+          'isFeatured', 'status', 'seasons', 'views', 'sizeMb', 'updatedAt'
+        ]);
+      allow delete: if isValidId(titleId) && isAdmin();
+    }
+
+    // Public User Profiles & Isolated Private PII Subcollection
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isValidId(userId)
+        && isValidUserPublic(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner(userId);
+      allow update: if isValidId(userId)
+        && isValidUserPublic(incoming(), userId)
+        && (isOwner(userId) || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'language', 'updatedAt']);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(docId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && isOwner(userId);
+        allow update: if isValidId(userId) && isValidId(docId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'updatedAt'])) ||
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'subscriptionPlan', 'subscriptionStatus', 'updatedAt']))
+          );
+      }
+    }
+
+    // Trusted Admin Membership Registry
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isBootstrapOwnerEmail();
+      allow create: if isValidId(adminUid)
+        && isValidAdminRecord(incoming(), adminUid)
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(adminUid)
+        && isValidAdminRecord(incoming(), adminUid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'fullAccess']);
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // Customer Support Tickets
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isVerifiedEmail() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedEmail() && (resource.data.userId == request.auth.uid || isBootstrapOwnerEmail());
+      allow create: if isValidId(ticketId)
+        && isVerifiedEmail()
+        && isValidSupportTicket(incoming())
+        && incoming().id == ticketId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ticketId)
+        && isVerifiedEmail()
+        && isValidSupportTicket(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'category', 'subject', 'updatedAt'])) ||
+          (existing().userId == request.auth.uid && existing().status != 'resolved' && incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'updatedAt']))
+        );
+      allow delete: if isValidId(ticketId) && isAdmin();
+    }
+
+    // Promotional Banners
+    match /banners/{bannerId} {
+      allow get: if isValidId(bannerId) && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isBootstrapOwnerEmail();
+      allow create: if isValidId(bannerId)
+        && isValidBanner(incoming())
+        && incoming().id == bannerId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(bannerId)
+        && isValidBanner(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'imageUrl', 'active', 'updatedAt']);
+      allow delete: if isValidId(bannerId) && isAdmin();
+    }
+
+    // Discount Codes
+    match /discountCodes/{codeId} {
+      allow get: if isValidId(codeId) && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isBootstrapOwnerEmail();
+      allow create: if isValidId(codeId)
+        && isValidDiscountCode(incoming())
+        && incoming().id == codeId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(codeId)
+        && isValidDiscountCode(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['discountPercent', 'usageCount', 'maxUses', 'active', 'expiresAt', 'updatedAt']);
+      allow delete: if isValidId(codeId) && isAdmin();
+    }
+
+    // Security Audit Logs (Append-Only)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isBootstrapOwnerEmail();
+      allow create: if isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update, delete: if false;
+    }
+  }
+}

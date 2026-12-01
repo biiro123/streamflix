@@ -6,7 +6,9 @@ import { PagePager } from '../PagePager';
 import { TitleCard } from '../TitleCard';
 
 export const HomeView: React.FC = () => {
-  const { titles, history, navigate, t } = useApp();
+  const { titles, banners, history, navigate, setShowSubModal, t } = useApp();
+
+  const activeBanner = banners.find((b) => b.active);
 
   const latestUploads = [...titles]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
@@ -24,6 +26,38 @@ export const HomeView: React.FC = () => {
   return (
     <div className="space-y-10">
       <HeroCarousel />
+
+      {activeBanner && (
+        <div className="relative overflow-hidden rounded-2xl border border-[var(--sf-border)] bg-[var(--sf-surface)]">
+          <div className="grid grid-cols-1 md:grid-cols-12 items-center">
+            <div className="md:col-span-4 h-36 md:h-40 relative">
+              <img
+                src={activeBanner.imageUrl}
+                alt={activeBanner.title}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-transparent to-[var(--sf-surface)] hidden md:block" />
+            </div>
+            <div className="md:col-span-8 p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#E50914]">
+                  StreamFlix Featured Promo
+                </div>
+                <h3 className="font-display text-lg sm:text-xl font-bold mt-0.5">{activeBanner.title}</h3>
+                <p className="text-xs sm:text-sm text-[var(--sf-text-muted)] mt-1">{activeBanner.subtitle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSubModal(true)}
+                className="rounded-lg bg-[#E50914] hover:bg-[#f41824] px-4 py-2 text-xs font-semibold text-white min-h-[40px] shrink-0"
+              >
+                {t('subscribeNow')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {continueItems.length > 0 && (
         <section className="space-y-4">

@@ -82,14 +82,25 @@ export interface SubscriptionInfo {
   downloadedSeasonKeys: string[];
 }
 
+export interface LinkedDevice {
+  id: string;
+  deviceName: string;
+  platform: string;
+  linkedAt: string;
+  lastSeenAt: string;
+  viaQr: boolean;
+}
+
 export interface UserProfile {
   id: string;
   email: string;
   fullName: string;
   phone: string;
   language: Language;
+  authProvider?: 'email' | 'google';
   privacyShowHistory: boolean;
   privacyMarketingConsent: boolean;
+  linkedDevices?: LinkedDevice[];
   subscription: SubscriptionInfo;
   createdAt: string;
 }
@@ -147,6 +158,8 @@ export interface TransactionRecord {
   currency: string;
   paymentMethod: PaymentMethod;
   phoneOrLast4: string;
+  promoCode?: string;
+  discountPercent?: number;
   status: 'success' | 'pending' | 'failed' | 'refunded';
   createdAt: string;
 }
@@ -158,6 +171,7 @@ export interface NotificationItem {
   message: string;
   messageFr: string;
   type: 'upload' | 'system' | 'promo' | 'account';
+  audience?: string;
   relatedTitleId?: string;
   createdAt: string;
   read: boolean;
@@ -197,7 +211,93 @@ export interface AuditLogEntry {
   actor: string;
   action: string;
   target: string;
+  details?: string;
+  ipAddress?: string;
   createdAt: string;
+}
+
+export type StaffRole =
+  | 'Owner'
+  | 'Content Manager'
+  | 'Support Agent'
+  | 'Marketing Manager'
+  | 'Finance Manager';
+
+export interface StaffUser {
+  id: string;
+  name: string;
+  email: string;
+  username: string;
+  role: StaffRole;
+  fullAccess: boolean;
+  active: boolean;
+  twoFactorEnabled: boolean;
+  permissions: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupportTicketMessage {
+  id: string;
+  senderRole: 'customer' | 'admin';
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  ticketNumber: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  subject: string;
+  category: 'Downloads' | 'Payments' | 'Account & Devices' | 'Streaming' | 'Password Reset';
+  status: 'open' | 'in_progress' | 'waiting' | 'resolved';
+  slaHoursLeft: number;
+  messages: SupportTicketMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MarketingBanner {
+  id: string;
+  title: string;
+  subtitle: string;
+  imageUrl: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DiscountCode {
+  id: string;
+  code: string;
+  discountPercent: number;
+  usageCount: number;
+  maxUses: number;
+  expiresAt: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MarketingCampaign {
+  id: string;
+  name: string;
+  channel: string;
+  status: 'active' | 'scheduled' | 'ended';
+  reach: number;
+  conversions: number;
+  startDate: string;
+  endDate: string;
+}
+
+export interface CannedReply {
+  id: string;
+  title: string;
+  category: string;
+  text: string;
 }
 
 export interface AdminOverviewData {
@@ -210,7 +310,16 @@ export interface AdminOverviewData {
     totalTitles: number;
     pendingRequests: number;
   };
-  topTitles: Array<{ id: string; title: string; vjName: string; views: number; type: MediaType }>;
+  analytics: {
+    totalWatchHours: number;
+    avgCompletionRate: number;
+    atRiskChurnCount: number;
+    bandwidthUsedGb: number;
+    completionByType: Array<{ label: string; percent: number }>;
+    subscriberTrend: Array<{ label: string; count: number }>;
+    deviceBandwidthBreakdown: Array<{ label: string; percent: number; color: string }>;
+  };
+  topTitles: Array<{ id: string; title: string; vjName: string; views: number; type: MediaType; posterUrl?: string }>;
   deviceMix: Array<{ platform: string; count: number }>;
   auditLogs: AuditLogEntry[];
 }

@@ -6,12 +6,16 @@ import {
   Download,
   Edit3,
   Film,
+  Headphones,
+  KeyRound,
   LogOut,
   Megaphone,
   MessageSquare,
   Palette,
+  Play,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   Shield,
   Trash2,
@@ -19,15 +23,33 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import {
+  deleteTitleFromFirestore,
+  persistTitleToFirestore,
+  signInWithGooglePopup,
+} from '../../firebase';
 import type {
   AdminOverviewData,
+  CannedReply,
   ChatMessage,
+  DiscountCode,
+  MarketingBanner,
+  MarketingCampaign,
+  StaffUser,
+  SupportTicket,
   ThemeId,
   TitleItem,
   TransactionRecord,
   UserProfile,
 } from '../../types';
+import { GoogleBadgeIcon } from '../AuthModal';
 import { PagePager } from '../PagePager';
+import {
+  AdministrationSecurityModule,
+  AnalyticsModule,
+  MarketingModule,
+  SupportModule,
+} from './AdminModules';
 
 type AdminTab =
   | 'overview'
@@ -37,6 +59,7 @@ type AdminTab =
   | 'finance'
   | 'analytics'
   | 'marketing'
+  | 'support'
   | 'settings';
 
 interface SubscriberRow extends UserProfile {
@@ -48,12 +71,15 @@ export const AdminDashboardView: React.FC = () => {
   const {
     adminToken,
     adminUsername,
+    adminStaff,
     setAdminAuth,
     refreshCatalog,
     refreshNotifications,
     requests,
     refreshRequests,
     settings,
+    openWatch,
+    navigate,
     showToast,
   } = useApp();
 
@@ -62,14 +88,38 @@ export const AdminDashboardView: React.FC = () => {
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+
+  // Admin Forgot Password state
+  const [forgotAdminMode, setForgotAdminMode] = useState(false);
+  const [recoveryKeyInput, setRecoveryKeyInput] = useState('');
+  const [resetAdminUser, setResetAdminUser] = useState('');
+  const [resetAdminPass, setResetAdminPass] = useState('');
+  const [newRecoveryBanner, setNewRecoveryBanner] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [globalSearch, setGlobalSearch] = useState('');
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [adminTitles, setAdminTitles] = useState<TitleItem[]>([]);
   const [subscribers, setSubscribers] = useState<SubscriberRow[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [adminChatReply, setAdminChatReply] = useState('');
+
+  // Marketing, Support & Staff states
+  const [marketingBanners, setMarketingBanners] = useState<MarketingBanner[]>([]);
+  const [discountCodes, setDiscountCodes] = useState<DiscountCode[]>([]);
+  const [campaigns, setCampaigns] = useState<MarketingCampaign[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+  const [cannedReplies, setCannedReplies] = useState<CannedReply[]>([]);
+  const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
+  const [rolePermissions, setRolePermissions] = useState<Record<string, string[]>>({});
+  const [allPermissions, setAllPermissions] = useState<string[]>([]);
+  const [fullAccessCount, setFullAccessCount] = useState(0);
+  const [maxFullAccess, setMaxFullAccess] = useState(3);
+
+  // Subscriber password reset modal/row state
+  const [resetSubTarget, setResetSubTarget] = useState<SubscriberRow | null>(null);
+  const [resetSubPass, setResetSubPass] = useState('');
 
   // Upload / Edit movie form state
   const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
@@ -110,10 +160,6 @@ export const AdminDashboardView: React.FC = () => {
   const [newAdminUser, setNewAdminUser] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
 
-  // Broadcast notification
-  const [notifTitle, setNotifTitle] = useState('');
-  const [notifMsg, setNotifMsg] = useState('');
-
   // Customer filter
   const [custSearch, setCustSearch] = useState('');
 
@@ -129,12 +175,15 @@ export const AdminDashboardView: React.FC = () => {
 
   const loadAdminData = async (tok: string) => {
     const headers = { Authorization: `Bearer ${tok}` };
-    const [ovRes, catRes, subRes, txRes, chatRes] = await Promise.all([
+    const [ovRes, catRes, subRes, txRes, chatRes, mktRes, supRes, staffRes] = await Promise.all([
       fetch('/api/admin/overview', { headers }),
       fetch('/api/admin/catalog', { headers }),
       fetch('/api/admin/subscribers', { headers }),
       fetch('/api/admin/transactions', { headers }),
       fetch('/api/chat', { headers }),
+      fetch('/api/admin/marketing', { headers }),
+      fetch('/api/admin/support', { headers }),
+      fetch('/api/admin/staff', { headers }),
     ]);
     if (ovRes.ok) setOverview(await ovRes.json());
     if (catRes.ok) {
@@ -152,6 +201,25 @@ export const AdminDashboardView: React.FC = () => {
     if (chatRes.ok) {
       const d = await chatRes.json();
       setChatMessages(d.messages || []);
+    }
+    if (mktRes.ok) {
+      const d = await mktRes.json();
+      setMarketingBanners(d.banners || []);
+      setDiscountCodes(d.discountCodes || []);
+      setCampaigns(d.campaigns || []);
+    }
+    if (supRes.ok) {
+      const d = await supRes.json();
+      setSupportTickets(d.tickets || []);
+      setCannedReplies(d.cannedReplies || []);
+    }
+    if (staffRes.ok) {
+      const d = await staffRes.json();
+      setStaffUsers(d.staffUsers || []);
+      setRolePermissions(d.rolePermissions || {});
+      setAllPermissions(d.allPermissions || []);
+      setFullAccessCount(d.fullAccessCount || 0);
+      setMaxFullAccess(d.maxFullAccess || 3);
     }
     refreshRequests();
   };
@@ -189,9 +257,92 @@ export const AdminDashboardView: React.FC = () => {
       return;
     }
     setNeedsSetup(false);
-    setAdminAuth(data.token, data.username);
+    setAdminAuth(data.token, data.username, data.staff || null);
     setLoginPass('');
-    showToast(`Signed in as Admin: ${data.username}`);
+    if (data.recoveryKey) {
+      setNewRecoveryBanner(data.recoveryKey);
+    }
+    showToast(`Signed in as Admin: ${data.username} (Free Watch Access Enabled)`);
+  };
+
+  const handleAdminGoogleLogin = async () => {
+    setAuthError(null);
+    setGoogleAuthLoading(true);
+    try {
+      const { idToken } = await signInWithGooglePopup();
+      const res = await fetch('/api/admin/auth/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || 'Google Admin verification failed.');
+        return;
+      }
+      setNeedsSetup(false);
+      setAdminAuth(data.token, data.username, data.staff || null);
+      showToast(`Admin Google Sign-In verified (${data.staff?.name || data.username})!`);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google Sign-In cancelled.');
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
+
+  const handleAdminResetViaGoogle = async () => {
+    if (!resetAdminUser || resetAdminUser.trim().length < 3 || resetAdminPass.length < 6) {
+      setAuthError('Enter your new Admin Username (min 3 chars) and Password (min 6 chars) first.');
+      return;
+    }
+    setAuthError(null);
+    setGoogleAuthLoading(true);
+    try {
+      const { idToken } = await signInWithGooglePopup();
+      const res = await fetch('/api/admin/auth/reset-via-google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idToken,
+          newUsername: resetAdminUser,
+          newPassword: resetAdminPass,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || 'Google recovery failed.');
+        return;
+      }
+      setForgotAdminMode(false);
+      setAdminAuth(data.token, data.username);
+      showToast(`Admin credentials reset via Google! Signed in as ${data.username}`);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google verification cancelled.');
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
+
+  const handleAdminResetWithKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const res = await fetch('/api/admin/auth/reset-with-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recoveryKey: recoveryKeyInput,
+        newUsername: resetAdminUser,
+        newPassword: resetAdminPass,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setAuthError(data.error || 'Invalid recovery key.');
+      return;
+    }
+    setForgotAdminMode(false);
+    setAdminAuth(data.token, data.username);
+    showToast(`Admin credentials reset! Signed in as ${data.username}`);
   };
 
   const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -593,7 +744,11 @@ export const AdminDashboardView: React.FC = () => {
     });
 
     if (res.ok) {
-      showToast(editingTitleId ? 'Movie details updated!' : 'New title uploaded & published!');
+      const savedData = await res.json().catch(() => ({}));
+      if (savedData.title) {
+        persistTitleToFirestore(savedData.title).catch(() => {});
+      }
+      showToast(editingTitleId ? 'Movie details updated & saved permanently!' : 'New title uploaded, published & saved to collection!');
       resetMovieForm();
       await Promise.all([loadAdminData(adminToken), refreshCatalog(), refreshNotifications()]);
     }
@@ -606,6 +761,7 @@ export const AdminDashboardView: React.FC = () => {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     if (res.ok) {
+      deleteTitleFromFirestore(id).catch(() => {});
       showToast('Title deleted.');
       await Promise.all([loadAdminData(adminToken), refreshCatalog()]);
     }
@@ -697,9 +853,8 @@ export const AdminDashboardView: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  const sendAdminReply = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!adminToken || !adminChatReply.trim()) return;
+  const sendAdminReplyText = async (text: string) => {
+    if (!adminToken || !text.trim()) return;
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: {
@@ -708,32 +863,12 @@ export const AdminDashboardView: React.FC = () => {
       },
       body: JSON.stringify({
         sessionId: 'public-support',
-        text: adminChatReply,
+        text,
         asAdmin: true,
       }),
     });
     if (res.ok) {
-      setAdminChatReply('');
       await loadAdminData(adminToken);
-    }
-  };
-
-  const broadcastNotif = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!adminToken) return;
-    const res = await fetch('/api/admin/notifications', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
-      body: JSON.stringify({ title: notifTitle, message: notifMsg, type: 'promo' }),
-    });
-    if (res.ok) {
-      setNotifTitle('');
-      setNotifMsg('');
-      await refreshNotifications();
-      showToast('Notification broadcast sent!');
     }
   };
 
@@ -744,59 +879,181 @@ export const AdminDashboardView: React.FC = () => {
           <div className="flex items-center gap-2.5 mb-2">
             <Shield className="w-6 h-6 text-[#E50914]" />
             <h1 className="font-display text-xl font-bold">
-              {needsSetup ? 'Initial Admin Setup' : 'StreamFlix Admin Login'}
+              {forgotAdminMode
+                ? 'Reset Admin Password'
+                : needsSetup
+                ? 'Initial Admin Setup'
+                : 'StreamFlix Admin Login'}
             </h1>
           </div>
           <p className="text-xs text-[var(--sf-text-muted)] mb-5">
-            {needsSetup
-              ? 'First-run setup: Create your administrator username and password to unlock the StreamFlix Control Panel.'
-              : 'Enter your administrator username and password to manage movies, VJs, subscribers, transactions, and platform settings.'}
+            {forgotAdminMode
+              ? 'Reset your Administrator username & password using your authorized Google account or offline Recovery Key.'
+              : needsSetup
+              ? 'First-run setup: Create your primary administrator credentials or sign in with your authorized Google Admin account.'
+              : 'Sign in with Google or your Admin Personnel credentials for full dashboard controls and free access to all movies.'}
           </p>
 
           {!authChecked ? (
             <div className="text-xs text-[var(--sf-text-muted)]">Checking admin status...</div>
-          ) : (
-            <form onSubmit={handleAdminAuth} className="space-y-4">
+          ) : forgotAdminMode ? (
+            <form onSubmit={handleAdminResetWithKey} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
-                  Admin Username
+                  New Admin Username
                 </label>
                 <input
                   type="text"
                   required
                   minLength={3}
-                  value={loginUser}
-                  onChange={(e) => setLoginUser(e.target.value)}
+                  value={resetAdminUser}
+                  onChange={(e) => setResetAdminUser(e.target.value)}
                   placeholder="admin"
                   className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
                 />
               </div>
               <div>
                 <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
-                  Admin Password
+                  New Admin Password (min 6 chars)
                 </label>
                 <input
                   type="password"
                   required
                   minLength={6}
-                  value={loginPass}
-                  onChange={(e) => setLoginPass(e.target.value)}
+                  value={resetAdminPass}
+                  onChange={(e) => setResetAdminPass(e.target.value)}
                   placeholder="••••••••"
                   className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
                 />
               </div>
+
+              <button
+                type="button"
+                disabled={googleAuthLoading}
+                onClick={handleAdminResetViaGoogle}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-white hover:bg-white/90 text-[#111111] py-2.5 px-4 text-xs font-semibold min-h-[42px]"
+              >
+                <GoogleBadgeIcon className="w-4 h-4" />
+                <span>{googleAuthLoading ? '...' : 'Verify & Reset via Authorized Google'}</span>
+              </button>
+
+              <div className="flex items-center gap-3 text-[11px] text-[var(--sf-text-muted)]">
+                <div className="h-px flex-1 bg-[var(--sf-border)]" />
+                <span>or use Recovery Key</span>
+                <div className="h-px flex-1 bg-[var(--sf-border)]" />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                  Offline Recovery Key (e.g. SF-REC-...)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={recoveryKeyInput}
+                  onChange={(e) => setRecoveryKeyInput(e.target.value.toUpperCase())}
+                  placeholder="SF-REC-XXXXXXXX"
+                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm font-mono-num"
+                />
+              </div>
+
               {authError && (
                 <div className="rounded-lg border border-[#E50914]/50 bg-[#E50914]/10 px-3 py-2 text-xs text-white">
                   {authError}
                 </div>
               )}
+
               <button
                 type="submit"
                 className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[44px]"
               >
-                {needsSetup ? 'Create Admin Account & Enter Dashboard' : 'Sign In to Admin Dashboard'}
+                Reset Admin Password with Key
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotAdminMode(false);
+                  setAuthError(null);
+                }}
+                className="w-full text-center text-xs text-[var(--sf-text-muted)] hover:text-white"
+              >
+                Back to Admin Login
               </button>
             </form>
+          ) : (
+            <div className="space-y-4">
+              <button
+                type="button"
+                disabled={googleAuthLoading}
+                onClick={handleAdminGoogleLogin}
+                className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg bg-white hover:bg-white/90 text-[#111111] py-2.5 px-4 text-sm font-semibold min-h-[44px]"
+              >
+                <GoogleBadgeIcon className="w-4 h-4" />
+                <span>{googleAuthLoading ? '...' : 'Sign In with Google (Admin Personnel)'}</span>
+              </button>
+
+              <div className="flex items-center gap-3 text-[11px] text-[var(--sf-text-muted)]">
+                <div className="h-px flex-1 bg-[var(--sf-border)]" />
+                <span>or username &amp; password</span>
+                <div className="h-px flex-1 bg-[var(--sf-border)]" />
+              </div>
+
+              <form onSubmit={handleAdminAuth} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--sf-text-muted)] mb-1">
+                    Admin Username or Personnel Email
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    value={loginUser}
+                    onChange={(e) => setLoginUser(e.target.value)}
+                    placeholder="admin"
+                    className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-[var(--sf-text-muted)]">
+                      Admin Password
+                    </label>
+                    {!needsSetup && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForgotAdminMode(true);
+                          setAuthError(null);
+                        }}
+                        className="text-xs font-semibold text-[#E50914] hover:underline"
+                      >
+                        Forgot Admin Password?
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={loginPass}
+                    onChange={(e) => setLoginPass(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                {authError && (
+                  <div className="rounded-lg border border-[#E50914]/50 bg-[#E50914]/10 px-3 py-2 text-xs text-white">
+                    {authError}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[#E50914] hover:bg-[#f41824] py-3 text-sm font-semibold text-white min-h-[44px]"
+                >
+                  {needsSetup ? 'Create Admin Account & Enter Dashboard' : 'Sign In to Admin Dashboard'}
+                </button>
+              </form>
+            </div>
           )}
         </div>
         <PagePager current="admin" />
@@ -811,41 +1068,91 @@ export const AdminDashboardView: React.FC = () => {
     { id: 'customers', label: 'Subscribers', icon: <Users className="w-4 h-4" /> },
     { id: 'finance', label: 'Transactions', icon: <CreditCard className="w-4 h-4" /> },
     { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-4 h-4" /> },
-    { id: 'marketing', label: 'Notifications', icon: <Megaphone className="w-4 h-4" /> },
-    { id: 'settings', label: 'Control Panel', icon: <Settings className="w-4 h-4" /> },
+    { id: 'marketing', label: 'Marketing', icon: <Megaphone className="w-4 h-4" /> },
+    { id: 'support', label: 'Support', icon: <Headphones className="w-4 h-4" /> },
+    { id: 'settings', label: 'Administration', icon: <Settings className="w-4 h-4" /> },
   ];
 
+  const qSearch = (custSearch || globalSearch).trim().toLowerCase();
   const filteredSubs = subscribers.filter((s) => {
-    const q = custSearch.trim().toLowerCase();
-    if (!q) return true;
+    if (!qSearch) return true;
     return (
-      s.fullName.toLowerCase().includes(q) ||
-      s.email.toLowerCase().includes(q) ||
-      s.phone.toLowerCase().includes(q) ||
-      s.id.toLowerCase().includes(q)
+      s.fullName.toLowerCase().includes(qSearch) ||
+      s.email.toLowerCase().includes(qSearch) ||
+      s.phone.toLowerCase().includes(qSearch) ||
+      s.id.toLowerCase().includes(qSearch)
     );
+  });
+
+  const filteredAdminTitles = adminTitles.filter((item) => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q) return true;
+    return item.title.toLowerCase().includes(q) || item.vjName.toLowerCase().includes(q);
   });
 
   return (
     <div className="space-y-6">
+      {newRecoveryBanner && (
+        <div className="rounded-xl border border-[#22C55E]/50 bg-[#22C55E]/15 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <strong className="text-[#22C55E]">Important — Save Your Admin Recovery Key:</strong>{' '}
+            <span className="font-mono-num text-sm font-bold text-white ml-1">{newRecoveryBanner}</span>
+            <span className="text-[var(--sf-text-muted)] ml-2">(Use this key if you ever forget your Admin password)</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNewRecoveryBanner(null)}
+            className="rounded border border-white/20 px-3 py-1 font-semibold"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--sf-border)]">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold">StreamFlix Admin Console</h1>
-          <p className="text-xs text-[var(--sf-text-muted)]">Signed in as {adminUsername}</p>
+          <p className="text-xs text-[var(--sf-text-muted)] flex flex-wrap items-center gap-2 mt-0.5">
+            <span>
+              Signed in as <strong className="text-[var(--sf-text)]">{adminStaff?.name || adminUsername}</strong>
+            </span>
+            <span className="rounded bg-[#22C55E]/20 text-[#22C55E] px-2 py-0.5 text-[11px] font-semibold">
+              {adminStaff?.fullAccess !== false ? 'Full-Access Personnel' : adminStaff?.role} · Free Movie Access Active
+            </span>
+          </p>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[var(--sf-text-muted)] absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={globalSearch}
+              onChange={(e) => setGlobalSearch(e.target.value)}
+              placeholder="Search titles, reports, users..."
+              className="rounded-lg border border-[var(--sf-border)] bg-[var(--sf-surface)] pl-8 pr-3 py-2 text-xs w-48 sm:w-56"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('movies')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#22C55E] text-black hover:bg-[#1ea850] px-3 py-2 text-xs font-bold min-h-[38px]"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            <span>Watch Movies Free</span>
+          </button>
           <button
             type="button"
             onClick={() => loadAdminData(adminToken)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-surface)] px-3 py-2 text-xs font-semibold min-h-[40px]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-surface)] px-3 py-2 text-xs font-semibold min-h-[38px]"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Refresh</span>
           </button>
           <button
             type="button"
-            onClick={() => setAdminAuth(null, null)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E50914]/50 px-3 py-2 text-xs font-semibold text-[#E50914] min-h-[40px]"
+            onClick={() => setAdminAuth(null, null, null)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E50914]/50 px-3 py-2 text-xs font-semibold text-[#E50914] min-h-[38px]"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Sign Out</span>
@@ -1213,7 +1520,7 @@ export const AdminDashboardView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--sf-border)]">
-                    {adminTitles.map((item) => (
+                    {filteredAdminTitles.map((item) => (
                       <tr key={item.id}>
                         <td className="p-3 font-semibold">{item.title}</td>
                         <td className="p-3 uppercase text-[var(--sf-text-muted)]">{item.type}</td>
@@ -1232,7 +1539,15 @@ export const AdminDashboardView: React.FC = () => {
                           </span>
                         </td>
                         <td className="p-3 capitalize">{item.status}</td>
-                        <td className="p-3 text-right space-x-2 whitespace-nowrap">
+                        <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openWatch(item)}
+                            className="inline-flex items-center gap-1 rounded bg-[#22C55E]/20 text-[#22C55E] px-2.5 py-1 hover:bg-[#22C55E] hover:text-black font-semibold"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            <span>Watch Free</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => startEditTitle(item)}
@@ -1361,7 +1676,18 @@ export const AdminDashboardView: React.FC = () => {
                             {s.subscription.cycleSeasonDownloadsUsed}/10 seasons
                           </td>
                           <td className="p-3 font-mono-num">{s.activeStreams.length} / 5</td>
-                          <td className="p-3 text-right">
+                          <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetSubTarget(s);
+                                setResetSubPass('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--sf-border)] px-2.5 py-1 hover:border-[#E50914]"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              <span>Reset Password</span>
+                            </button>
                             <button
                               type="button"
                               onClick={async () => {
@@ -1383,6 +1709,57 @@ export const AdminDashboardView: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+
+              {resetSubTarget && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const res = await fetch(`/api/admin/subscribers/${resetSubTarget.id}/reset-password`, {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${adminToken}`,
+                      },
+                      body: JSON.stringify({ newPassword: resetSubPass }),
+                    });
+                    const d = await res.json();
+                    if (res.ok) {
+                      showToast(`Password reset for subscriber ${d.email}!`);
+                      setResetSubTarget(null);
+                      setResetSubPass('');
+                    } else {
+                      showToast(d.error || 'Could not reset password.');
+                    }
+                  }}
+                  className="rounded-xl border border-[#E50914]/40 bg-[var(--sf-surface)] p-4 flex flex-wrap items-center gap-3"
+                >
+                  <span className="text-xs font-semibold">
+                    Reset password for {resetSubTarget.fullName} ({resetSubTarget.email}):
+                  </span>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={resetSubPass}
+                    onChange={(e) => setResetSubPass(e.target.value)}
+                    placeholder="New customer password (min 6)"
+                    className="flex-1 min-w-[200px] rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#E50914] px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    Confirm Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResetSubTarget(null)}
+                    className="text-xs text-[var(--sf-text-muted)]"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              )}
             </div>
           )}
 
@@ -1459,263 +1836,207 @@ export const AdminDashboardView: React.FC = () => {
           )}
 
           {activeTab === 'analytics' && overview && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
-                <h2 className="font-display text-lg font-bold">Title Performance</h2>
-                {overview.topTitles.map((item) => (
-                  <div key={item.id} className="space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span>{item.title}</span>
-                      <span className="font-mono-num">{item.views.toLocaleString()}</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-[var(--sf-bg)] overflow-hidden">
-                      <div
-                        className="h-full bg-[#E50914]"
-                        style={{
-                          width: `${Math.min(100, Math.round((item.views / (overview.topTitles[0]?.views || 1)) * 100))}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
-                <h2 className="font-display text-lg font-bold">Device Mix</h2>
-                {overview.deviceMix.map((d) => (
-                  <div
-                    key={d.platform}
-                    className="flex items-center justify-between rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] p-3 text-xs"
-                  >
-                    <span>{d.platform}</span>
-                    <span className="font-mono-num font-bold">{d.count} sessions</span>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <AnalyticsModule overview={overview} onExportCsv={exportTransactionsCsv} />
           )}
 
           {activeTab === 'marketing' && (
-            <form
-              onSubmit={broadcastNotif}
-              className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4 max-w-xl"
-            >
-              <h2 className="font-display text-lg font-bold">Send Customer Notification</h2>
-              <div>
-                <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Notification Title</label>
-                <input
-                  type="text"
-                  required
-                  value={notifTitle}
-                  onChange={(e) => setNotifTitle(e.target.value)}
-                  placeholder="Weekend VJ Marathon"
-                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Message</label>
-                <textarea
-                  required
-                  rows={3}
-                  value={notifMsg}
-                  onChange={(e) => setNotifMsg(e.target.value)}
-                  placeholder="Watch new French & English releases now..."
-                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                className="rounded-lg bg-[#E50914] px-5 py-2.5 text-sm font-semibold text-white"
-              >
-                Broadcast Notification
-              </button>
-            </form>
+            <MarketingModule
+              adminToken={adminToken}
+              banners={marketingBanners}
+              discountCodes={discountCodes}
+              campaigns={campaigns}
+              onRefresh={() => loadAdminData(adminToken)}
+              onRefreshPublic={async () => {
+                await Promise.all([refreshCatalog(), refreshNotifications()]);
+              }}
+              showToast={showToast}
+            />
+          )}
+
+          {activeTab === 'support' && (
+            <SupportModule
+              adminToken={adminToken}
+              tickets={supportTickets}
+              cannedReplies={cannedReplies}
+              chatMessages={chatMessages}
+              onRefresh={() => loadAdminData(adminToken)}
+              onSendChatReply={sendAdminReplyText}
+              showToast={showToast}
+            />
           )}
 
           {activeTab === 'settings' && (
-            <div className="space-y-6">
-              {/* Theme, Active Notifications & Subscription Deposit Contacts */}
-              <form
-                onSubmit={saveSettings}
-                className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4"
-              >
-                <h2 className="font-display text-lg font-bold flex items-center gap-2">
-                  <Palette className="w-5 h-5 text-[#E50914]" />
-                  <span>Theme, Notifications &amp; Deposit Contacts</span>
-                </h2>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Application Theme</label>
-                    <select
-                      value={themeVal}
-                      onChange={(e) => setThemeVal(e.target.value as ThemeId)}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2.5 text-sm"
-                    >
-                      <option value="streamflix-red">StreamFlix Red Dark (Approved Default)</option>
-                      <option value="midnight-cinema">Midnight Cinema Blue</option>
-                      <option value="emerald-vault">Emerald Vault Dark</option>
-                      <option value="light-studio">Light Studio</option>
-                    </select>
-                  </div>
-
-                  <div className="flex items-end pb-2">
-                    <label className="inline-flex items-center gap-2.5 text-sm cursor-pointer">
+            <AdministrationSecurityModule
+              adminToken={adminToken}
+              staffUsers={staffUsers}
+              rolePermissions={rolePermissions}
+              allPermissions={allPermissions}
+              fullAccessCount={fullAccessCount}
+              maxFullAccess={maxFullAccess}
+              auditLogs={overview?.auditLogs || []}
+              onRefreshStaff={() => loadAdminData(adminToken)}
+              onRegenerateRecoveryKey={async () => {
+                const res = await fetch('/api/admin/security/regenerate-recovery-key', {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${adminToken}` },
+                });
+                const d = await res.json();
+                return res.ok ? d.recoveryKey : null;
+              }}
+              showToast={showToast}
+              credentialsSection={
+                <form
+                  onSubmit={changeAdminCredentials}
+                  className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4"
+                >
+                  <h2 className="font-display text-lg font-bold">Change Primary Admin Username &amp; Password</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Current Password</label>
                       <input
-                        type="checkbox"
-                        checked={activeNotifVal}
-                        onChange={(e) => setActiveNotifVal(e.target.checked)}
-                        className="accent-[#E50914] w-4 h-4"
+                        type="password"
+                        required
+                        value={currPass}
+                        onChange={(e) => setCurrPass(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
                       />
-                      <span>Active Release Notifications Enabled</span>
-                    </label>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
-                      MTN Mobile Money Deposit Number
-                    </label>
-                    <input
-                      type="text"
-                      value={mtnNumber}
-                      onChange={(e) => setMtnNumber(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
-                      MTN Account Name
-                    </label>
-                    <input
-                      type="text"
-                      value={mtnName}
-                      onChange={(e) => setMtnName(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
-                      Airtel Money Deposit Number
-                    </label>
-                    <input
-                      type="text"
-                      value={airtelNumber}
-                      onChange={(e) => setAirtelNumber(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
-                      Airtel Account Name
-                    </label>
-                    <input
-                      type="text"
-                      value={airtelName}
-                      onChange={(e) => setAirtelName(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
-                      Facebook Page Name or Profile URL
-                    </label>
-                    <input
-                      type="text"
-                      value={supportFacebookVal}
-                      onChange={(e) => setSupportFacebookVal(e.target.value)}
-                      placeholder="Biiro Asadi or https://www.facebook.com/..."
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-5 py-2.5 text-sm font-semibold text-white"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>Save Platform Settings</span>
-                </button>
-              </form>
-
-              {/* Change Admin Username & Password */}
-              <form
-                onSubmit={changeAdminCredentials}
-                className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4"
-              >
-                <h2 className="font-display text-lg font-bold">Change Admin Username &amp; Password</h2>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Current Password</label>
-                    <input
-                      type="password"
-                      required
-                      value={currPass}
-                      onChange={(e) => setCurrPass(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">New Admin Username</label>
-                    <input
-                      type="text"
-                      required
-                      minLength={3}
-                      value={newAdminUser}
-                      onChange={(e) => setNewAdminUser(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-[var(--sf-text-muted)] mb-1">New Admin Password</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={newAdminPass}
-                      onChange={(e) => setNewAdminPass(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  className="rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] hover:border-[#E50914] px-4 py-2 text-xs font-semibold"
-                >
-                  Update Admin Credentials
-                </button>
-              </form>
-
-              {/* Live Support Chat Admin Inbox */}
-              <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-3">
-                <h2 className="font-display text-lg font-bold">Customer Support Live Chat Inbox</h2>
-                <div className="h-48 overflow-y-auto rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] p-3 space-y-2 text-xs">
-                  {chatMessages.map((m) => (
-                    <div key={m.id}>
-                      <strong className={m.senderRole === 'admin' ? 'text-[#22C55E]' : 'text-[#E50914]'}>
-                        {m.senderName}:
-                      </strong>{' '}
-                      <span>{m.text}</span>
                     </div>
-                  ))}
-                </div>
-                <form onSubmit={sendAdminReply} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={adminChatReply}
-                    onChange={(e) => setAdminChatReply(e.target.value)}
-                    placeholder="Reply to customers as StreamFlix Admin..."
-                    className="flex-1 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
-                  />
+                    <div>
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">New Admin Username</label>
+                      <input
+                        type="text"
+                        required
+                        minLength={3}
+                        value={newAdminUser}
+                        onChange={(e) => setNewAdminUser(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">New Admin Password</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={newAdminPass}
+                        onChange={(e) => setNewAdminPass(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
                   <button
                     type="submit"
-                    className="rounded-lg bg-[#E50914] px-4 py-2 text-xs font-semibold text-white"
+                    className="rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] hover:border-[#E50914] px-4 py-2 text-xs font-semibold"
                   >
-                    Send Reply
+                    Update Admin Credentials
                   </button>
                 </form>
-              </div>
-            </div>
+              }
+              settingsSection={
+                <form
+                  onSubmit={saveSettings}
+                  className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4"
+                >
+                  <h2 className="font-display text-lg font-bold flex items-center gap-2">
+                    <Palette className="w-5 h-5 text-[#E50914]" />
+                    <span>Theme, Notifications &amp; Deposit Contacts</span>
+                  </h2>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">Application Theme</label>
+                      <select
+                        value={themeVal}
+                        onChange={(e) => setThemeVal(e.target.value as ThemeId)}
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2.5 text-sm"
+                      >
+                        <option value="streamflix-red">StreamFlix Red Dark (Approved Default)</option>
+                        <option value="midnight-cinema">Midnight Cinema Blue</option>
+                        <option value="emerald-vault">Emerald Vault Dark</option>
+                        <option value="light-studio">Light Studio</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-end pb-2">
+                      <label className="inline-flex items-center gap-2.5 text-sm cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={activeNotifVal}
+                          onChange={(e) => setActiveNotifVal(e.target.checked)}
+                          className="accent-[#E50914] w-4 h-4"
+                        />
+                        <span>Active Release Notifications Enabled</span>
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                        MTN Mobile Money Deposit Number
+                      </label>
+                      <input
+                        type="text"
+                        value={mtnNumber}
+                        onChange={(e) => setMtnNumber(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                        MTN Account Name
+                      </label>
+                      <input
+                        type="text"
+                        value={mtnName}
+                        onChange={(e) => setMtnName(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                        Airtel Money Deposit Number
+                      </label>
+                      <input
+                        type="text"
+                        value={airtelNumber}
+                        onChange={(e) => setAirtelNumber(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                        Airtel Account Name
+                      </label>
+                      <input
+                        type="text"
+                        value={airtelName}
+                        onChange={(e) => setAirtelName(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs text-[var(--sf-text-muted)] mb-1">
+                        Facebook Page Name or Profile URL
+                      </label>
+                      <input
+                        type="text"
+                        value={supportFacebookVal}
+                        onChange={(e) => setSupportFacebookVal(e.target.value)}
+                        placeholder="Biiro Asadi or https://www.facebook.com/..."
+                        className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-5 py-2.5 text-sm font-semibold text-white"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Save Platform Settings</span>
+                  </button>
+                </form>
+              }
+            />
           )}
         </div>
       </div>

@@ -5,6 +5,7 @@ import {
   Monitor,
   Pause,
   Play,
+  Share2,
   Subtitles,
   Volume2,
   VolumeX,
@@ -16,7 +17,17 @@ import type { ActiveStreamSession } from '../types';
 const QUALITIES = ['Auto (720p)', '1080p Full HD', '720p Mobile', '480p SD', '360p Data Saver'];
 
 export const VideoPlayerModal: React.FC = () => {
-  const { playingContext, closePlayer, userToken, lang, t, triggerDownload, showToast } = useApp();
+  const {
+    playingContext,
+    closePlayer,
+    userToken,
+    adminToken,
+    setShareTarget,
+    lang,
+    t,
+    triggerDownload,
+    showToast,
+  } = useApp();
   const [authorized, setAuthorized] = useState(false);
   const [limitError, setLimitError] = useState<ActiveStreamSession[] | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -52,7 +63,8 @@ export const VideoPlayerModal: React.FC = () => {
     setLimitError(null);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (userToken) headers.Authorization = `Bearer ${userToken}`;
+      const authToken = adminToken || userToken;
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch('/api/playback/authorize', {
         method: 'POST',
         headers,
@@ -232,6 +244,14 @@ export const VideoPlayerModal: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShareTarget(title)}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 px-3 py-1.5 text-xs font-semibold min-h-[38px]"
+            >
+              <Share2 className="w-3.5 h-3.5 text-[#E50914]" />
+              <span>{t('shareMovie')}</span>
+            </button>
             <button
               type="button"
               onClick={() => triggerDownload(title, seasonNumber)}

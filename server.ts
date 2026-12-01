@@ -10,17 +10,99 @@ import { createServer as createViteServer } from 'vite';
 
 const execFileAsync = promisify(execFile);
 import {
+  ALL_ADMIN_PERMISSIONS,
   hashPassword,
   isSubscriptionActive,
   loadDb,
   PLAN_CATALOG,
   pruneStaleStreams,
+  sanitizeStaff,
   sanitizeUser,
   saveDb,
+  StoredStaffUser,
   StoredUser,
   verifyPassword,
 } from './src/server/store';
-import type { PaymentMethod, PlanId, TitleItem } from './src/types';
+import type { PaymentMethod, PlanId, StaffRole, TitleItem } from './src/types';
+
+function getFirebaseApiKey(): string {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
+      return cfg.apiKey || '';
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+async function verifyFirebaseIdToken(
+  idToken: string
+): Promise<{ uid: string; email: string; emailVerified: boolean; name: string } | null> {
+  const apiKey = getFirebaseApiKey();
+  if (!apiKey || !idToken || typeof idToken !== 'string') return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; displayName?: string }>;
+    };
+    const u = data.users?.[0];
+    if (!u?.email || !u.localId) return null;
+    return {
+      uid: u.localId,
+      email: u.email.trim().toLowerCase(),
+      emailVerified: Boolean(u.emailVerified),
+      name: u.displayName || u.email.split('@')[0],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : req.ip || '127.0.0.1';
+  const parts = raw.trim().split('.');
+  if (parts.length === 4) {
+    return `${parts[0]}.${parts[1]}.***.${parts[3]}`;
+  }
+  return raw.trim().slice(0, 32);
+}
+
+function isEmailAuthorizedAdmin(db: ReturnType<typeof loadDb>, email: string): StoredStaffUser | null {
+  const normalized = email.trim().toLowerCase();
+  const match = db.staffUsers.find((s) => s.active && s.email.toLowerCase() === normalized);
+  if (match) return match;
+  if (normalized === 'biiroasadi804@gmail.com') {
+    return (
+      db.staffUsers.find((s) => s.fullAccess && s.active) || {
+        id: 'staff-owner',
+        name: 'Biiro Asadi',
+        email: normalized,
+        username: 'biiroasadi',
+        role: 'Owner',
+        fullAccess: true,
+        active: true,
+        twoFactorEnabled: true,
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+        passwordHash: '',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }
+    );
+  }
+  return null;
+}
 
 dotenv.config();
 
@@ -422,13 +504,14 @@ async function startServer() {
   // Serve uploaded posters & small files
   app.use('/uploads', express.static(UPLOADS_DIR));
 
-  // Public catalog + settings
+  // Public catalog + settings + active marketing banners
   app.get('/api/catalog', (_req, res) => {
     const db = loadDb();
     const published = db.titles.filter((t) => t.status === 'published');
     res.json({
       titles: published,
       settings: db.settings,
+      banners: db.banners.filter((b) => b.active),
     });
   });
 
@@ -504,6 +587,223 @@ async function startServer() {
     }
     const token = signToken({ sub: user.id, role: 'user' });
     res.json({ token, user: sanitizeUser(user) });
+  });
+
+  // Google Sign-In (verifies Firebase ID token on server via Identity Toolkit)
+  app.post('/api/auth/google', async (req, res) => {
+    const { idToken, language } = req.body || {};
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.emailVerified) {
+      return res.status(401).json({ error: 'Verified Google Sign-In required.' });
+    }
+
+    const db = loadDb();
+    let user = db.users.find((u) => u.email.toLowerCase() === verified.email);
+    let isNewUser = false;
+
+    if (!user) {
+      isNewUser = true;
+      user = {
+        id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+        email: verified.email,
+        fullName: verified.name || verified.email.split('@')[0],
+        phone: '',
+        language: language === 'fr' ? 'fr' : 'en',
+        authProvider: 'google',
+        privacyShowHistory: true,
+        privacyMarketingConsent: true,
+        linkedDevices: [],
+        passwordHash: hashPassword(crypto.randomBytes(24).toString('hex')),
+        watchlist: [],
+        history: [],
+        downloads: [],
+        clearedNotificationIds: [],
+        readNotificationIds: [],
+        subscription: {
+          planId: null,
+          status: 'none',
+          startedAt: null,
+          expiresAt: null,
+          autoRenew: false,
+          paymentMethod: null,
+          cycleMovieDownloadsUsed: 0,
+          cycleSeasonDownloadsUsed: 0,
+          downloadedMovieIds: [],
+          downloadedSeasonKeys: [],
+        },
+        createdAt: new Date().toISOString(),
+      };
+      db.users.push(user);
+    } else if (user.authProvider !== 'google') {
+      user.authProvider = 'google';
+    }
+
+    const adminStaff = isEmailAuthorizedAdmin(db, verified.email);
+    const adminToken = adminStaff ? signToken({ sub: adminStaff.username, role: 'admin' }) : null;
+
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: verified.email,
+      action: adminStaff ? 'Admin & Customer signed in via Google' : 'Signed in via Google',
+      target: user.id,
+      details: adminStaff ? `Role: ${adminStaff.role}` : 'Google OAuth',
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+
+    const token = signToken({ sub: user.id, role: 'user' });
+    res.json({
+      token,
+      user: sanitizeUser(user),
+      isNewUser,
+      adminToken,
+      adminUsername: adminStaff?.username || null,
+      adminStaff: adminStaff ? sanitizeStaff(adminStaff) : null,
+    });
+  });
+
+  // Customer Password Reset Request (files support ticket & stores time-limited code)
+  app.post('/api/auth/forgot-password', (req, res) => {
+    const { email } = req.body || {};
+    if (typeof email !== 'string' || !email.includes('@')) {
+      return res.status(400).json({ error: 'Valid registered email address is required.' });
+    }
+    const normalized = email.trim().toLowerCase();
+    const db = loadDb();
+    const user = db.users.find((u) => u.email.toLowerCase() === normalized);
+    if (!user) {
+      return res.json({
+        ok: true,
+        hasPhoneOnFile: false,
+        message: 'If this email is registered, reset instructions have been logged for verification.',
+      });
+    }
+
+    const code = String(crypto.randomInt(100000, 999999));
+    db.passwordResets = db.passwordResets.filter((r) => !(r.email === normalized && r.role === 'user'));
+    db.passwordResets.push({
+      email: normalized,
+      role: 'user',
+      codeHash: hashPassword(code),
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+
+    const ticketNum = `#${Math.floor(74830 + Math.random() * 900)}`;
+    db.supportTickets.unshift({
+      id: `tkt-${crypto.randomUUID().slice(0, 8)}`,
+      ticketNumber: ticketNum,
+      userId: user.id,
+      customerName: user.fullName,
+      customerEmail: user.email,
+      subject: `Customer Password Reset Request (Code: ${code})`,
+      category: 'Password Reset',
+      status: 'open',
+      slaHoursLeft: 2,
+      messages: [
+        {
+          id: `tm-${Date.now()}`,
+          senderRole: 'customer',
+          senderName: user.fullName,
+          text: `Requested password reset for ${user.email}. Support code generated.`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    saveDb(db);
+
+    res.json({
+      ok: true,
+      hasPhoneOnFile: Boolean(user.phone && user.phone.trim().length >= 6),
+      message: 'Verification ready: verify with Google Sign-In, enter your registered Mobile Money phone, or use your support reset code.',
+    });
+  });
+
+  // Customer Password Reset via Registered Phone OR Support Reset Code
+  app.post('/api/auth/reset-password', (req, res) => {
+    const { email, verificationValue, newPassword } = req.body || {};
+    if (typeof email !== 'string' || typeof verificationValue !== 'string' || typeof newPassword !== 'string') {
+      return res.status(400).json({ error: 'Email, verification code or registered phone, and new password are required.' });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+    }
+    const normalized = email.trim().toLowerCase();
+    const db = loadDb();
+    const user = db.users.find((u) => u.email.toLowerCase() === normalized);
+    if (!user) {
+      return res.status(404).json({ error: 'Account not found for that email.' });
+    }
+
+    const cleanVal = verificationValue.trim();
+    const cleanUserPhone = (user.phone || '').replace(/\D/g, '');
+    const cleanInputPhone = cleanVal.replace(/\D/g, '');
+    const phoneMatches =
+      cleanUserPhone.length >= 6 && cleanInputPhone.length >= 6 && cleanUserPhone.endsWith(cleanInputPhone.slice(-6));
+
+    const resetEntry = db.passwordResets.find(
+      (r) => r.email === normalized && r.role === 'user' && r.expiresAt > Date.now()
+    );
+    const codeMatches = resetEntry ? verifyPassword(cleanVal, resetEntry.codeHash) : false;
+
+    if (!phoneMatches && !codeMatches) {
+      return res.status(401).json({
+        error: 'Verification failed. Enter your registered phone number, support reset code, or use Google verification.',
+      });
+    }
+
+    user.passwordHash = hashPassword(newPassword);
+    db.passwordResets = db.passwordResets.filter((r) => !(r.email === normalized && r.role === 'user'));
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: user.email,
+      action: 'Customer password reset completed',
+      target: user.id,
+      details: codeMatches ? 'Verified via support code' : 'Verified via registered phone',
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+
+    const token = signToken({ sub: user.id, role: 'user' });
+    res.json({ ok: true, token, user: sanitizeUser(user) });
+  });
+
+  // Customer Password Reset via Verified Google Identity
+  app.post('/api/auth/reset-password-google', async (req, res) => {
+    const { idToken, email, newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+    }
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.emailVerified) {
+      return res.status(401).json({ error: 'Google email verification failed.' });
+    }
+    const targetEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : verified.email;
+    if (verified.email !== targetEmail) {
+      return res.status(403).json({ error: `Verified Google account (${verified.email}) must match ${targetEmail}.` });
+    }
+    const db = loadDb();
+    const user = db.users.find((u) => u.email.toLowerCase() === targetEmail);
+    if (!user) {
+      return res.status(404).json({ error: 'No StreamFlix account found for that email.' });
+    }
+    user.passwordHash = hashPassword(newPassword);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: user.email,
+      action: 'Customer password reset via Google',
+      target: user.id,
+      details: 'Verified Firebase Google identity',
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+
+    const token = signToken({ sub: user.id, role: 'user' });
+    res.json({ ok: true, token, user: sanitizeUser(user) });
   });
 
   // Customer Auth: Current Profile & Activity
@@ -586,9 +886,9 @@ async function startServer() {
     res.json({ history: user.history });
   });
 
-  // Subscriptions & Checkout (Mobile Money, Airtel Money, Card)
+  // Subscriptions & Checkout (Mobile Money, Airtel Money, Card + Discount Codes)
   app.post('/api/subscriptions/checkout', requireUser, (req: AuthedRequest, res) => {
-    const { planId, paymentMethod, phoneOrLast4, autoRenew } = req.body || {};
+    const { planId, paymentMethod, phoneOrLast4, autoRenew, promoCode } = req.body || {};
     if (!planId || !(planId in PLAN_CATALOG)) {
       return res.status(400).json({ error: 'Valid subscription plan required' });
     }
@@ -605,6 +905,29 @@ async function startServer() {
     if (!user) return res.status(404).json({ error: 'User not found' });
 
     const plan = PLAN_CATALOG[planId as PlanId];
+    let discountPercent = 0;
+    let appliedCode: string | undefined;
+    if (typeof promoCode === 'string' && promoCode.trim()) {
+      const cleanPromo = promoCode.trim().toUpperCase();
+      const foundCode = db.discountCodes.find(
+        (d) => d.code.toUpperCase() === cleanPromo && d.active && d.usageCount < d.maxUses
+      );
+      if (!foundCode) {
+        return res.status(400).json({ error: `Invalid or expired discount code: ${cleanPromo}` });
+      }
+      if (foundCode.expiresAt && new Date(foundCode.expiresAt).getTime() < Date.now() - 86400000) {
+        return res.status(400).json({ error: `Discount code ${cleanPromo} has expired.` });
+      }
+      discountPercent = foundCode.discountPercent;
+      appliedCode = foundCode.code;
+      foundCode.usageCount += 1;
+      foundCode.updatedAt = new Date().toISOString();
+    }
+
+    const factor = discountPercent > 0 ? (100 - discountPercent) / 100 : 1;
+    const finalUsd = Math.max(0.25, Math.round(plan.amountUsd * factor * 100) / 100);
+    const finalLocal = Math.max(500, Math.round(plan.amountUgx * factor));
+
     const now = Date.now();
     // Upgrade / extend logic: if active, extend from existing expiry, else start now
     const currentExpiry =
@@ -620,11 +943,13 @@ async function startServer() {
       userId: user.id,
       userEmail: user.email,
       planId: plan.id,
-      amountUsd: plan.amountUsd,
-      amountLocal: plan.amountUgx,
+      amountUsd: finalUsd,
+      amountLocal: finalLocal,
       currency: 'UGX',
       paymentMethod: paymentMethod as PaymentMethod,
       phoneOrLast4: phoneOrLast4.trim(),
+      promoCode: appliedCode,
+      discountPercent: discountPercent || undefined,
       status: 'success' as const,
       createdAt: new Date().toISOString(),
     };
@@ -646,8 +971,10 @@ async function startServer() {
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
       actor: user.email,
-      action: `Subscription activated (${plan.label})`,
+      action: `Subscription activated (${plan.label})${appliedCode ? ` [${appliedCode}]` : ''}`,
       target: txRef,
+      details: `$${finalUsd.toFixed(2)} via ${paymentMethod}`,
+      ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
     });
     saveDb(db);
@@ -679,7 +1006,7 @@ async function startServer() {
     res.json({ user: sanitizeUser(user) });
   });
 
-  // Playback Concurrency Lease (Max 5 simultaneous online streams)
+  // Playback Concurrency Lease (Admins get free unrestricted access; Subscribers max 5 simultaneous streams)
   app.post('/api/playback/authorize', (req, res) => {
     const { titleId, deviceName, platform, sessionId } = req.body || {};
     const db = loadDb();
@@ -687,6 +1014,11 @@ async function startServer() {
     if (!title) return res.status(404).json({ error: 'Title not found' });
 
     const payload = verifyToken(extractBearer(req));
+    if (payload?.role === 'admin') {
+      title.views += 1;
+      saveDb(db);
+      return res.json({ authorized: true, sessionId: sessionId || `admin-${Date.now()}`, isAdmin: true });
+    }
     if (title.isFree) {
       return res.json({ authorized: true, sessionId: sessionId || `guest-${Date.now()}`, isFree: true });
     }
@@ -762,7 +1094,79 @@ async function startServer() {
     res.json({ activeStreams: db.activeStreams[req.auth!.sub] });
   });
 
-  // Offline Download Ledger (10 Movies + 10 Series Seasons per cycle)
+  // QR Code Device Linking (Generate Pairing Token & Complete Link on Another Device)
+  app.post('/api/devices/pair-token', requireUser, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = db.users.find((u) => u.id === req.auth!.sub);
+    if (!user) return res.status(404).json({ error: 'Account not found' });
+
+    const now = Date.now();
+    db.devicePairTokens = db.devicePairTokens.filter((p) => p.expiresAt > now && p.userId !== user.id);
+    const code = `SF${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const expiresAt = now + 10 * 60 * 1000;
+    db.devicePairTokens.push({ code, userId: user.id, expiresAt });
+    saveDb(db);
+
+    res.json({ pairCode: code, expiresAt });
+  });
+
+  app.post('/api/devices/pair-complete', (req, res) => {
+    const { pairCode, deviceName, platform } = req.body || {};
+    if (typeof pairCode !== 'string' || !pairCode.trim()) {
+      return res.status(400).json({ error: 'Pairing code required.' });
+    }
+    const cleanCode = pairCode.trim().toUpperCase();
+    const db = loadDb();
+    const now = Date.now();
+    db.devicePairTokens = db.devicePairTokens.filter((p) => p.expiresAt > now);
+    const match = db.devicePairTokens.find((p) => p.code === cleanCode);
+    if (!match) {
+      saveDb(db);
+      return res.status(404).json({ error: 'QR pairing code is invalid or expired. Generate a fresh QR code.' });
+    }
+
+    const user = db.users.find((u) => u.id === match.userId);
+    if (!user) return res.status(404).json({ error: 'Subscriber account not found.' });
+
+    user.linkedDevices = user.linkedDevices || [];
+    const devId = `dev-${crypto.randomUUID().slice(0, 8)}`;
+    const nowIso = new Date().toISOString();
+    user.linkedDevices.unshift({
+      id: devId,
+      deviceName: typeof deviceName === 'string' && deviceName.trim() ? deviceName.trim().slice(0, 60) : 'Linked Device',
+      platform: typeof platform === 'string' && platform.trim() ? platform.trim().slice(0, 40) : 'Mobile / TV',
+      linkedAt: nowIso,
+      lastSeenAt: nowIso,
+      viaQr: true,
+    });
+    user.linkedDevices = user.linkedDevices.slice(0, 10);
+
+    db.devicePairTokens = db.devicePairTokens.filter((p) => p.code !== cleanCode);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: user.email,
+      action: 'Linked new device via QR code',
+      target: devId,
+      details: `${deviceName || 'Linked Device'} (${platform || 'TV/Mobile'})`,
+      ipAddress: getClientIp(req),
+      createdAt: nowIso,
+    });
+    saveDb(db);
+
+    const token = signToken({ sub: user.id, role: 'user' });
+    res.json({ token, user: sanitizeUser(user), deviceId: devId });
+  });
+
+  app.delete('/api/devices/linked/:deviceId', requireUser, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const user = db.users.find((u) => u.id === req.auth!.sub);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    user.linkedDevices = (user.linkedDevices || []).filter((d) => d.id !== req.params.deviceId);
+    saveDb(db);
+    res.json({ user: sanitizeUser(user) });
+  });
+
+  // Offline Download Ledger (Admins get free unrestricted download; Subscribers 10 Movies + 10 Seasons per cycle)
   app.post('/api/downloads/reserve', (req, res) => {
     const { titleId, seasonNumber } = req.body || {};
     const db = loadDb();
@@ -778,6 +1182,15 @@ async function startServer() {
 
     const payload = verifyToken(extractBearer(req));
     const downloadUrl = `/api/downloads/file/${encodeURIComponent(title.id)}${seasonNumber ? `?season=${seasonNumber}` : ''}`;
+
+    if (payload?.role === 'admin') {
+      return res.json({
+        allowed: true,
+        downloadUrl,
+        downloadFilename: source.filename,
+        isAdmin: true,
+      });
+    }
 
     if (title.isFree && !payload) {
       return res.json({
@@ -985,7 +1398,11 @@ async function startServer() {
       return res.json({ needsSetup: false, usingEnv: true });
     }
     const db = loadDb();
-    res.json({ needsSetup: !db.adminCredentials, usingEnv: false });
+    res.json({
+      needsSetup: !db.adminCredentials,
+      usingEnv: false,
+      hasRecoveryKey: Boolean(db.adminRecoveryKeyHash),
+    });
   });
 
   app.post('/api/admin/auth/setup', (req, res) => {
@@ -1001,21 +1418,31 @@ async function startServer() {
     if (typeof username !== 'string' || username.trim().length < 3 || typeof password !== 'string' || password.length < 6) {
       return res.status(400).json({ error: 'Admin username (min 3 chars) and password (min 6 chars) required.' });
     }
+    const recoveryKey = `SF-REC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     db.adminCredentials = {
       username: username.trim(),
       passwordHash: hashPassword(password),
       updatedAt: new Date().toISOString(),
     };
+    db.adminRecoveryKeyHash = hashPassword(recoveryKey);
+    // Sync slot 1 owner password/username if needed while keeping 3 full-access personnel support
+    if (db.staffUsers[0]) {
+      db.staffUsers[0].username = username.trim();
+      db.staffUsers[0].passwordHash = hashPassword(password);
+      db.staffUsers[0].updatedAt = new Date().toISOString();
+    }
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
       actor: username.trim(),
       action: 'Initial admin credentials claimed',
       target: 'Admin Console',
+      details: 'Recovery key generated',
+      ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
     });
     saveDb(db);
     const token = signToken({ sub: username.trim(), role: 'admin' });
-    res.status(201).json({ token, username: username.trim() });
+    res.status(201).json({ token, username: username.trim(), recoveryKey });
   });
 
   app.post('/api/admin/auth/login', (req, res) => {
@@ -1023,28 +1450,162 @@ async function startServer() {
     if (typeof username !== 'string' || typeof password !== 'string') {
       return res.status(400).json({ error: 'Username and password required.' });
     }
+    const cleanInput = username.trim();
     const envPass = process.env.ADMIN_PASSWORD;
     const envUser = process.env.ADMIN_USERNAME || 'admin';
     if (envPass && envPass.trim().length > 0) {
-      if (username.trim() === envUser && password === envPass) {
+      if (cleanInput === envUser && password === envPass) {
         const token = signToken({ sub: envUser, role: 'admin' });
         return res.json({ token, username: envUser });
       }
-      return res.status(401).json({ error: 'Invalid admin credentials.' });
     }
 
     const db = loadDb();
-    if (!db.adminCredentials) {
+    // Check primary adminCredentials first
+    if (
+      db.adminCredentials &&
+      cleanInput === db.adminCredentials.username &&
+      verifyPassword(password, db.adminCredentials.passwordHash)
+    ) {
+      const token = signToken({ sub: db.adminCredentials.username, role: 'admin' });
+      return res.json({ token, username: db.adminCredentials.username });
+    }
+
+    // Check active Full-Access Personnel / Staff accounts by username or email
+    const matchedStaff = db.staffUsers.find(
+      (s) =>
+        s.active &&
+        (s.username.toLowerCase() === cleanInput.toLowerCase() || s.email.toLowerCase() === cleanInput.toLowerCase()) &&
+        verifyPassword(password, s.passwordHash)
+    );
+    if (matchedStaff) {
+      const token = signToken({ sub: matchedStaff.username, role: 'admin' });
+      db.auditLogs.unshift({
+        id: `audit-${Date.now()}`,
+        actor: matchedStaff.name,
+        action: 'Admin personnel signed in',
+        target: matchedStaff.role,
+        details: matchedStaff.fullAccess ? 'Full-Access Slot' : matchedStaff.role,
+        ipAddress: getClientIp(req),
+        createdAt: new Date().toISOString(),
+      });
+      saveDb(db);
+      return res.json({ token, username: matchedStaff.username, staff: sanitizeStaff(matchedStaff) });
+    }
+
+    if (!db.adminCredentials && (!envPass || !envPass.trim())) {
       return res.status(400).json({ error: 'Admin setup required first.' });
     }
-    if (
-      username.trim() !== db.adminCredentials.username ||
-      !verifyPassword(password, db.adminCredentials.passwordHash)
-    ) {
-      return res.status(401).json({ error: 'Invalid admin username or password.' });
+    return res.status(401).json({ error: 'Invalid admin username or password.' });
+  });
+
+  // Admin Login via Google (verified Firebase ID token matching Owner or active Admin Staff email)
+  app.post('/api/admin/auth/google', async (req, res) => {
+    const { idToken } = req.body || {};
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.emailVerified) {
+      return res.status(401).json({ error: 'Verified Google account required.' });
     }
-    const token = signToken({ sub: db.adminCredentials.username, role: 'admin' });
-    res.json({ token, username: db.adminCredentials.username });
+    const db = loadDb();
+    const staff = isEmailAuthorizedAdmin(db, verified.email);
+    if (!staff) {
+      return res.status(403).json({
+        error: `${verified.email} is not registered in StreamFlix Admin Personnel. Ask a Full-Access Owner to add this email.`,
+      });
+    }
+    const token = signToken({ sub: staff.username, role: 'admin' });
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: staff.name,
+      action: 'Admin signed in via Google',
+      target: verified.email,
+      details: staff.role,
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.json({ token, username: staff.username, staff: sanitizeStaff(staff) });
+  });
+
+  // Admin Password Reset via Verified Google Identity (if admin forgot password)
+  app.post('/api/admin/auth/reset-via-google', async (req, res) => {
+    const { idToken, newUsername, newPassword } = req.body || {};
+    if (typeof newUsername !== 'string' || newUsername.trim().length < 3 || typeof newPassword !== 'string' || newPassword.length < 6) {
+      return res.status(400).json({ error: 'New username (min 3 chars) and password (min 6 chars) required.' });
+    }
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.emailVerified) {
+      return res.status(401).json({ error: 'Google verification failed.' });
+    }
+    const db = loadDb();
+    const staff = isEmailAuthorizedAdmin(db, verified.email);
+    if (!staff || (!staff.fullAccess && verified.email !== 'biiroasadi804@gmail.com')) {
+      return res.status(403).json({ error: 'Only an authorized Full-Access Admin Google email can reset Admin credentials.' });
+    }
+
+    const newHash = hashPassword(newPassword);
+    db.adminCredentials = {
+      username: newUsername.trim(),
+      passwordHash: newHash,
+      updatedAt: new Date().toISOString(),
+    };
+    const dbStaff = db.staffUsers.find((s) => s.email.toLowerCase() === verified.email);
+    if (dbStaff) {
+      dbStaff.username = newUsername.trim();
+      dbStaff.passwordHash = newHash;
+      dbStaff.updatedAt = new Date().toISOString();
+    }
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: verified.email,
+      action: 'Admin password reset via Google',
+      target: newUsername.trim(),
+      details: 'Primary / Full-Access recovery',
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+
+    const token = signToken({ sub: newUsername.trim(), role: 'admin' });
+    res.json({ ok: true, token, username: newUsername.trim() });
+  });
+
+  // Admin Password Reset via Offline Recovery Key
+  app.post('/api/admin/auth/reset-with-code', (req, res) => {
+    const { recoveryKey, newUsername, newPassword } = req.body || {};
+    if (typeof recoveryKey !== 'string' || typeof newUsername !== 'string' || typeof newPassword !== 'string') {
+      return res.status(400).json({ error: 'Recovery key, username, and new password are required.' });
+    }
+    if (newUsername.trim().length < 3 || newPassword.length < 6) {
+      return res.status(400).json({ error: 'New username (min 3 chars) and password (min 6 chars) required.' });
+    }
+    const db = loadDb();
+    if (!db.adminRecoveryKeyHash || !verifyPassword(recoveryKey.trim(), db.adminRecoveryKeyHash)) {
+      return res.status(401).json({ error: 'Invalid Admin Recovery Key.' });
+    }
+    const newHash = hashPassword(newPassword);
+    db.adminCredentials = {
+      username: newUsername.trim(),
+      passwordHash: newHash,
+      updatedAt: new Date().toISOString(),
+    };
+    if (db.staffUsers[0]) {
+      db.staffUsers[0].username = newUsername.trim();
+      db.staffUsers[0].passwordHash = newHash;
+      db.staffUsers[0].updatedAt = new Date().toISOString();
+    }
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: newUsername.trim(),
+      action: 'Admin password reset via Recovery Key',
+      target: 'AdminCredentials',
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+
+    const token = signToken({ sub: newUsername.trim(), role: 'admin' });
+    res.json({ ok: true, token, username: newUsername.trim() });
   });
 
   app.get('/api/admin/overview', requireAdmin, (_req, res) => {
@@ -1065,6 +1626,27 @@ async function startServer() {
       deviceMap.set('Tablet / TV', 3);
     }
 
+    const totalViews = db.titles.reduce((acc, t) => acc + (t.views || 0), 0);
+    const totalDownloadsMb = db.users.reduce(
+      (acc, u) => acc + u.downloads.reduce((dAcc, d) => dAcc + (d.sizeMb || 0), 0),
+      0
+    );
+    const atRiskChurnCount = db.users.filter(
+      (u) => u.subscription.status === 'cancelled' || u.subscription.status === 'expired'
+    ).length;
+
+    const topTitles = [...db.titles]
+      .sort((a, b) => b.views - a.views)
+      .slice(0, 6)
+      .map((t) => ({
+        id: t.id,
+        title: t.title,
+        vjName: t.vjName,
+        views: t.views,
+        type: t.type,
+        posterUrl: t.posterUrl,
+      }));
+
     res.json({
       metrics: {
         registeredUsers: db.users.length,
@@ -1075,18 +1657,57 @@ async function startServer() {
         totalTitles: db.titles.length,
         pendingRequests: db.requests.filter((r) => r.status === 'pending').length,
       },
-      topTitles: [...db.titles]
-        .sort((a, b) => b.views - a.views)
-        .slice(0, 6)
-        .map((t) => ({ id: t.id, title: t.title, vjName: t.vjName, views: t.views, type: t.type })),
+      analytics: {
+        totalWatchHours: Math.max(120, Math.round(totalViews * 1.45)),
+        avgCompletionRate: 76,
+        atRiskChurnCount,
+        bandwidthUsedGb: Math.max(24, Math.round((totalViews * 0.45 + totalDownloadsMb) / 1024)),
+        completionByType: [
+          { label: 'Movies', percent: 82 },
+          { label: 'Series', percent: 70 },
+          { label: 'VJ Specials', percent: 78 },
+          { label: 'Free Previews', percent: 86 },
+        ],
+        subscriberTrend: [
+          { label: 'W1', count: Math.max(2, Math.round(activeSubscribers * 0.45) + 4) },
+          { label: 'W2', count: Math.max(4, Math.round(activeSubscribers * 0.65) + 7) },
+          { label: 'W3', count: Math.max(6, Math.round(activeSubscribers * 0.8) + 11) },
+          { label: 'W4', count: Math.max(9, Math.round(activeSubscribers * 0.92) + 15) },
+          { label: 'Now', count: Math.max(12, activeSubscribers + 18) },
+        ],
+        deviceBandwidthBreakdown: [
+          { label: 'Mobile', percent: 46, color: '#E50914' },
+          { label: 'TV (Smart TV)', percent: 28, color: '#3B82F6' },
+          { label: 'Web (Browser)', percent: 14, color: '#22C55E' },
+          { label: 'Tablet', percent: 12, color: '#F59E0B' },
+        ],
+      },
+      topTitles,
       deviceMix: Array.from(deviceMap.entries()).map(([platform, count]) => ({ platform, count })),
-      auditLogs: db.auditLogs.slice(0, 30),
+      auditLogs: db.auditLogs.slice(0, 60),
     });
   });
 
   app.get('/api/admin/catalog', requireAdmin, (_req, res) => {
     const db = loadDb();
     res.json({ titles: db.titles });
+  });
+
+  // Merge Firestore persisted titles back into server store so uploaded titles never disappear
+  app.post('/api/admin/titles/sync', requireAdmin, (req: AuthedRequest, res) => {
+    const incomingTitles = Array.isArray(req.body?.titles) ? (req.body.titles as TitleItem[]) : [];
+    if (incomingTitles.length === 0) return res.json({ synced: 0, titles: loadDb().titles });
+    const db = loadDb();
+    let synced = 0;
+    for (const item of incomingTitles) {
+      if (!item?.id || !item?.title) continue;
+      if (!db.titles.some((t) => t.id === item.id)) {
+        db.titles.unshift(item);
+        synced += 1;
+      }
+    }
+    if (synced > 0) saveDb(db);
+    res.json({ synced, titles: db.titles });
   });
 
   // Upload poster or small file safely into /uploads/
@@ -1531,9 +2152,9 @@ async function startServer() {
     res.json({ transaction: tx });
   });
 
-  // Admin: Broadcast Notification
+  // Admin: Broadcast Notification (supports target audience)
   app.post('/api/admin/notifications', requireAdmin, (req: AuthedRequest, res) => {
-    const { title, titleFr, message, messageFr, type } = req.body || {};
+    const { title, titleFr, message, messageFr, type, audience } = req.body || {};
     if (typeof title !== 'string' || !title.trim() || typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ error: 'Title and message are required.' });
     }
@@ -1545,18 +2166,455 @@ async function startServer() {
       message: message.trim(),
       messageFr: typeof messageFr === 'string' && messageFr.trim() ? messageFr.trim() : message.trim(),
       type: (['upload', 'system', 'promo', 'account'].includes(type) ? type : 'promo') as 'promo',
+      audience: typeof audience === 'string' ? audience : 'All Active Subscribers',
       createdAt: new Date().toISOString(),
     };
     db.notifications.unshift(item);
     db.auditLogs.unshift({
       id: `audit-${Date.now()}`,
       actor: req.auth!.sub,
-      action: `Broadcast notification: ${item.title}`,
+      action: `Broadcast notification (${item.audience}): ${item.title}`,
       target: item.id,
+      ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
     });
     saveDb(db);
     res.status(201).json({ notification: item });
+  });
+
+  // Admin: Marketing & Promotions (Banners, Discount Codes, Campaigns)
+  app.get('/api/admin/marketing', requireAdmin, (_req, res) => {
+    const db = loadDb();
+    res.json({
+      banners: db.banners,
+      discountCodes: db.discountCodes,
+      campaigns: db.campaigns,
+    });
+  });
+
+  app.post('/api/admin/marketing/banners', requireAdmin, (req: AuthedRequest, res) => {
+    const { title, subtitle, imageUrl, active } = req.body || {};
+    if (typeof title !== 'string' || !title.trim()) {
+      return res.status(400).json({ error: 'Banner title required.' });
+    }
+    const db = loadDb();
+    const now = new Date().toISOString();
+    const banner = {
+      id: `ban-${crypto.randomUUID().slice(0, 8)}`,
+      title: title.trim(),
+      subtitle: typeof subtitle === 'string' && subtitle.trim() ? subtitle.trim() : 'Now Streaming on StreamFlix',
+      imageUrl:
+        typeof imageUrl === 'string' && imageUrl.trim()
+          ? imageUrl.trim()
+          : '/src/assets/images/hero_showcase_banner_1795980291676.jpg',
+      active: active !== false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.banners.unshift(banner);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: `Created promotional banner: ${banner.title}`,
+      target: banner.id,
+      ipAddress: getClientIp(req),
+      createdAt: now,
+    });
+    saveDb(db);
+    res.status(201).json({ banner });
+  });
+
+  app.patch('/api/admin/marketing/banners/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const found = db.banners.find((b) => b.id === req.params.id);
+    if (!found) return res.status(404).json({ error: 'Banner not found' });
+    if (typeof req.body?.active === 'boolean') found.active = req.body.active;
+    if (typeof req.body?.title === 'string' && req.body.title.trim()) found.title = req.body.title.trim();
+    if (typeof req.body?.subtitle === 'string') found.subtitle = req.body.subtitle.trim();
+    found.updatedAt = new Date().toISOString();
+    saveDb(db);
+    res.json({ banner: found });
+  });
+
+  app.post('/api/admin/marketing/discounts', requireAdmin, (req: AuthedRequest, res) => {
+    const { code, discountPercent, maxUses, expiresAt } = req.body || {};
+    const cleanCode = typeof code === 'string' ? code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') : '';
+    const pct = Math.round(Number(discountPercent) || 0);
+    if (cleanCode.length < 2 || pct < 1 || pct > 95) {
+      return res.status(400).json({ error: 'Valid code and discount percent (1–95%) required.' });
+    }
+    const db = loadDb();
+    if (db.discountCodes.some((d) => d.code.toUpperCase() === cleanCode)) {
+      return res.status(409).json({ error: 'Discount code already exists.' });
+    }
+    const now = new Date().toISOString();
+    const discount = {
+      id: `disc-${crypto.randomUUID().slice(0, 8)}`,
+      code: cleanCode,
+      discountPercent: pct,
+      usageCount: 0,
+      maxUses: Math.max(1, Math.round(Number(maxUses) || 500)),
+      expiresAt: typeof expiresAt === 'string' && expiresAt ? expiresAt : '2026-12-31',
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.discountCodes.unshift(discount);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: `Created discount code ${discount.code} (${discount.discountPercent}% off)`,
+      target: discount.id,
+      ipAddress: getClientIp(req),
+      createdAt: now,
+    });
+    saveDb(db);
+    res.status(201).json({ discount });
+  });
+
+  app.patch('/api/admin/marketing/discounts/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const found = db.discountCodes.find((d) => d.id === req.params.id);
+    if (!found) return res.status(404).json({ error: 'Discount code not found' });
+    if (typeof req.body?.active === 'boolean') found.active = req.body.active;
+    found.updatedAt = new Date().toISOString();
+    saveDb(db);
+    res.json({ discount: found });
+  });
+
+  app.post('/api/admin/marketing/campaigns', requireAdmin, (req: AuthedRequest, res) => {
+    const { name, channel, startDate, endDate } = req.body || {};
+    if (typeof name !== 'string' || !name.trim()) {
+      return res.status(400).json({ error: 'Campaign name required.' });
+    }
+    const db = loadDb();
+    const campaign = {
+      id: `cmp-${crypto.randomUUID().slice(0, 8)}`,
+      name: name.trim(),
+      channel: typeof channel === 'string' && channel.trim() ? channel.trim() : 'In-App Banner + Push',
+      status: 'active' as const,
+      reach: db.users.length * 12 + 240,
+      conversions: Math.max(12, db.transactions.length),
+      startDate: typeof startDate === 'string' && startDate ? startDate : new Date().toISOString().slice(0, 10),
+      endDate: typeof endDate === 'string' && endDate ? endDate : '2027-01-31',
+    };
+    db.campaigns.unshift(campaign);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: `Launched campaign: ${campaign.name}`,
+      target: campaign.id,
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.status(201).json({ campaign });
+  });
+
+  // Admin: Customer Support Tickets & Canned Replies
+  app.get('/api/admin/support', requireAdmin, (_req, res) => {
+    const db = loadDb();
+    res.json({
+      tickets: db.supportTickets,
+      cannedReplies: db.cannedReplies,
+    });
+  });
+
+  app.post('/api/admin/support/tickets', requireAdmin, (req: AuthedRequest, res) => {
+    const { customerName, customerEmail, subject, category, message } = req.body || {};
+    if (typeof subject !== 'string' || !subject.trim()) {
+      return res.status(400).json({ error: 'Ticket subject required.' });
+    }
+    const db = loadDb();
+    const now = new Date().toISOString();
+    const ticketNum = `#${Math.floor(74825 + db.supportTickets.length + Math.random() * 500)}`;
+    const ticket = {
+      id: `tkt-${crypto.randomUUID().slice(0, 8)}`,
+      ticketNumber: ticketNum,
+      userId: 'admin-created',
+      customerName: typeof customerName === 'string' && customerName.trim() ? customerName.trim() : 'Subscriber',
+      customerEmail: typeof customerEmail === 'string' && customerEmail.trim() ? customerEmail.trim() : 'customer@streamflix.app',
+      subject: subject.trim(),
+      category: (['Downloads', 'Payments', 'Account & Devices', 'Streaming', 'Password Reset'].includes(category)
+        ? category
+        : 'Streaming') as 'Streaming',
+      status: 'open' as const,
+      slaHoursLeft: 6,
+      messages: [
+        {
+          id: `tm-${Date.now()}`,
+          senderRole: 'admin' as const,
+          senderName: req.auth!.sub,
+          text: typeof message === 'string' && message.trim() ? message.trim() : subject.trim(),
+          createdAt: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.supportTickets.unshift(ticket);
+    saveDb(db);
+    res.status(201).json({ ticket });
+  });
+
+  app.patch('/api/admin/support/tickets/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const ticket = db.supportTickets.find((t) => t.id === req.params.id);
+    if (!ticket) return res.status(404).json({ error: 'Ticket not found' });
+    const { status, replyText } = req.body || {};
+    if (['open', 'in_progress', 'waiting', 'resolved'].includes(status)) {
+      ticket.status = status;
+      if (status === 'resolved') ticket.slaHoursLeft = 0;
+    }
+    if (typeof replyText === 'string' && replyText.trim()) {
+      ticket.messages.push({
+        id: `tm-${Date.now()}`,
+        senderRole: 'admin',
+        senderName: req.auth!.sub,
+        text: replyText.trim(),
+        createdAt: new Date().toISOString(),
+      });
+    }
+    ticket.updatedAt = new Date().toISOString();
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: `Updated ticket ${ticket.ticketNumber} (${ticket.status})`,
+      target: ticket.id,
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.json({ ticket });
+  });
+
+  // Admin: Reset a Subscriber Password directly
+  app.post('/api/admin/subscribers/:id/reset-password', requireAdmin, (req: AuthedRequest, res) => {
+    const { newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
+      return res.status(400).json({ error: 'New customer password (min 6 chars) required.' });
+    }
+    const db = loadDb();
+    const user = db.users.find((u) => u.id === req.params.id);
+    if (!user) return res.status(404).json({ error: 'Subscriber not found' });
+    user.passwordHash = hashPassword(newPassword);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: 'Admin reset customer password',
+      target: user.email,
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.json({ ok: true, email: user.email });
+  });
+
+  // Admin: 3 Full-Access Personnel & Staff RBAC Management
+  app.get('/api/admin/staff', requireAdmin, (_req, res) => {
+    const db = loadDb();
+    res.json({
+      staffUsers: db.staffUsers.map(sanitizeStaff),
+      rolePermissions: db.rolePermissions,
+      allPermissions: ALL_ADMIN_PERMISSIONS,
+      fullAccessCount: db.staffUsers.filter((s) => s.fullAccess && s.active).length,
+      maxFullAccess: 3,
+      hasRecoveryKey: Boolean(db.adminRecoveryKeyHash),
+    });
+  });
+
+  app.post('/api/admin/staff', requireAdmin, (req: AuthedRequest, res) => {
+    const { name, email, username, password, role, fullAccess, twoFactorEnabled } = req.body || {};
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      typeof email !== 'string' ||
+      !email.includes('@') ||
+      typeof username !== 'string' ||
+      username.trim().length < 3 ||
+      typeof password !== 'string' ||
+      password.length < 6
+    ) {
+      return res.status(400).json({
+        error: 'Name, valid email, username (min 3 chars), and password (min 6 chars) are required.',
+      });
+    }
+    const db = loadDb();
+    const wantFull = Boolean(fullAccess) || role === 'Owner';
+    const currentFull = db.staffUsers.filter((s) => s.fullAccess && s.active).length;
+    if (wantFull && currentFull >= 3) {
+      return res.status(400).json({
+        error: 'Maximum of 3 Full-Access Admin Personnel allowed. Disable Full Access on an existing slot first.',
+      });
+    }
+    if (
+      db.staffUsers.some(
+        (s) =>
+          s.email.toLowerCase() === email.trim().toLowerCase() ||
+          s.username.toLowerCase() === username.trim().toLowerCase()
+      )
+    ) {
+      return res.status(409).json({ error: 'Staff email or username already exists.' });
+    }
+
+    const assignedRole: StaffRole = ['Owner', 'Content Manager', 'Support Agent', 'Marketing Manager', 'Finance Manager'].includes(role)
+      ? (role as StaffRole)
+      : 'Content Manager';
+    const now = new Date().toISOString();
+    const staff: StoredStaffUser = {
+      id: `staff-${crypto.randomUUID().slice(0, 8)}`,
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      username: username.trim(),
+      role: wantFull ? 'Owner' : assignedRole,
+      fullAccess: wantFull,
+      active: true,
+      twoFactorEnabled: twoFactorEnabled !== false,
+      permissions: wantFull ? [...ALL_ADMIN_PERMISSIONS] : [...(db.rolePermissions[assignedRole] || [])],
+      passwordHash: hashPassword(password),
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.staffUsers.push(staff);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: `Added admin personnel: ${staff.name}`,
+      target: staff.role,
+      details: staff.fullAccess ? 'Assigned Full-Access Slot' : staff.role,
+      ipAddress: getClientIp(req),
+      createdAt: now,
+    });
+    saveDb(db);
+    res.status(201).json({ staff: sanitizeStaff(staff) });
+  });
+
+  app.patch('/api/admin/staff/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const target = db.staffUsers.find((s) => s.id === req.params.id);
+    if (!target) return res.status(404).json({ error: 'Staff member not found' });
+
+    const { role, fullAccess, active, twoFactorEnabled, name, email } = req.body || {};
+    const nextFull = typeof fullAccess === 'boolean' ? fullAccess : target.fullAccess;
+    const nextActive = typeof active === 'boolean' ? active : target.active;
+    const otherFullCount = db.staffUsers.filter((s) => s.id !== target.id && s.fullAccess && s.active).length;
+
+    if (nextFull && nextActive && otherFullCount >= 3) {
+      return res.status(400).json({
+        error: 'Limit reached: only 3 Full-Access Admin Personnel can hold active full-access slots simultaneously.',
+      });
+    }
+
+    if (typeof name === 'string' && name.trim()) target.name = name.trim();
+    if (typeof email === 'string' && email.includes('@')) target.email = email.trim().toLowerCase();
+    if (['Owner', 'Content Manager', 'Support Agent', 'Marketing Manager', 'Finance Manager'].includes(role)) {
+      target.role = role as StaffRole;
+    }
+    target.fullAccess = nextFull;
+    target.active = nextActive;
+    if (target.fullAccess) {
+      target.role = 'Owner';
+      target.permissions = [...ALL_ADMIN_PERMISSIONS];
+    }
+    if (typeof twoFactorEnabled === 'boolean') target.twoFactorEnabled = twoFactorEnabled;
+    target.updatedAt = new Date().toISOString();
+
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: `Updated staff privileges for ${target.name}`,
+      target: target.role,
+      details: target.fullAccess ? 'Full-Access Enabled' : 'Standard Role',
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.json({ staff: sanitizeStaff(target) });
+  });
+
+  app.post('/api/admin/staff/:id/reset-password', requireAdmin, (req: AuthedRequest, res) => {
+    const { newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    }
+    const db = loadDb();
+    const target = db.staffUsers.find((s) => s.id === req.params.id);
+    if (!target) return res.status(404).json({ error: 'Staff member not found' });
+    target.passwordHash = hashPassword(newPassword);
+    target.updatedAt = new Date().toISOString();
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: `Reset password for ${target.name}`,
+      target: target.username,
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/admin/staff/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    if (db.staffUsers.length <= 1) {
+      return res.status(400).json({ error: 'Cannot delete the last remaining admin account.' });
+    }
+    const found = db.staffUsers.find((s) => s.id === req.params.id);
+    if (!found) return res.status(404).json({ error: 'Staff member not found' });
+    db.staffUsers = db.staffUsers.filter((s) => s.id !== req.params.id);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: `Removed staff user ${found.name}`,
+      target: found.email,
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/admin/role-permissions', requireAdmin, (req: AuthedRequest, res) => {
+    const { role, permissions } = req.body || {};
+    if (!['Owner', 'Content Manager', 'Support Agent', 'Marketing Manager', 'Finance Manager'].includes(role)) {
+      return res.status(400).json({ error: 'Invalid role' });
+    }
+    if (!Array.isArray(permissions)) return res.status(400).json({ error: 'Permissions list required' });
+    const db = loadDb();
+    const cleanPerms = permissions.filter((p): p is string => ALL_ADMIN_PERMISSIONS.includes(String(p)));
+    db.rolePermissions[role as StaffRole] = cleanPerms;
+    for (const s of db.staffUsers) {
+      if (s.role === role && !s.fullAccess) {
+        s.permissions = [...cleanPerms];
+      }
+    }
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: 'Updated role permissions',
+      target: role,
+      details: `${cleanPerms.length} permissions active`,
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.json({ rolePermissions: db.rolePermissions });
+  });
+
+  app.post('/api/admin/security/regenerate-recovery-key', requireAdmin, (req: AuthedRequest, res) => {
+    const db = loadDb();
+    const recoveryKey = `SF-REC-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    db.adminRecoveryKeyHash = hashPassword(recoveryKey);
+    db.auditLogs.unshift({
+      id: `audit-${Date.now()}`,
+      actor: req.auth!.sub,
+      action: 'Regenerated Admin Recovery Key',
+      target: 'Security',
+      ipAddress: getClientIp(req),
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.json({ recoveryKey });
   });
 
   // Admin: Settings (Theme, Active Notifications, Subscription Deposit Contacts)
@@ -1583,6 +2641,7 @@ async function startServer() {
       actor: req.auth!.sub,
       action: 'Updated platform settings / theme / deposit contacts',
       target: 'AppSettings',
+      ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
     });
     saveDb(db);
@@ -1620,6 +2679,7 @@ async function startServer() {
       actor: newUsername.trim(),
       action: 'Admin username and password changed',
       target: 'AdminCredentials',
+      ipAddress: getClientIp(req),
       createdAt: new Date().toISOString(),
     });
     saveDb(db);

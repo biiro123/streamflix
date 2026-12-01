@@ -23,6 +23,7 @@ import { NAV_ORDER } from '../i18n/translations';
 import type { NavPage } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { StreamFlixLogo } from './StreamFlixLogo';
+import { GoogleBadgeIcon } from './AuthModal';
 
 const NAV_ICONS: Record<NavPage, React.ReactNode> = {
   home: <Home className="w-4 h-4" />,
@@ -54,6 +55,9 @@ export const Navbar: React.FC = () => {
     setShowAuthModal,
     setAuthModalInitialMode,
     hasActiveSubscription,
+    isAdminLoggedIn,
+    loginWithGoogle,
+    googleLoading,
   } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -134,11 +138,17 @@ export const Navbar: React.FC = () => {
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
                 page === 'admin'
                   ? 'border-[#E50914] bg-[#E50914] text-white'
+                  : isAdminLoggedIn
+                  ? 'border-[#22C55E]/60 bg-[#22C55E]/15 text-white'
                   : 'border-[var(--sf-border)] bg-[var(--sf-surface)] text-[var(--sf-text)] hover:border-white/30'
               }`}
+              title={isAdminLoggedIn ? t('adminFreeAccess') : t('nav_admin')}
             >
-              <Shield className="w-3.5 h-3.5" />
+              <Shield className={`w-3.5 h-3.5 ${isAdminLoggedIn && page !== 'admin' ? 'text-[#22C55E]' : ''}`} />
               <span>{t('nav_admin')}</span>
+              {isAdminLoggedIn && (
+                <span className="hidden xl:inline text-[10px] font-bold text-[#22C55E]">· FREE</span>
+              )}
             </button>
 
             <div className="hidden sm:block">
@@ -191,16 +201,28 @@ export const Navbar: React.FC = () => {
                 {hasActiveSubscription && <span className="text-[10px] opacity-90">· PRO</span>}
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthModalInitialMode('login');
-                  setShowAuthModal(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
-              >
-                {t('signIn')}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={googleLoading}
+                  onClick={() => loginWithGoogle()}
+                  className="hidden md:inline-flex items-center gap-1.5 rounded-lg bg-white hover:bg-white/90 text-[#111111] px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+                  title={t('continueWithGoogle')}
+                >
+                  <GoogleBadgeIcon className="w-3.5 h-3.5" />
+                  <span>Google</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthModalInitialMode('login');
+                    setShowAuthModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+                >
+                  {t('signIn')}
+                </button>
+              </div>
             )}
           </div>
         </div>

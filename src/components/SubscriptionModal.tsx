@@ -35,6 +35,7 @@ export const SubscriptionModal: React.FC = () => {
   const [selectedPlan, setSelectedPlan] = useState<PlanId>('monthly');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('mtn_momo');
   const [phoneOrLast4, setPhoneOrLast4] = useState(user?.phone || '');
+  const [promoCode, setPromoCode] = useState('');
   const [autoRenew, setAutoRenew] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +67,7 @@ export const SubscriptionModal: React.FC = () => {
           paymentMethod,
           phoneOrLast4,
           autoRenew,
+          promoCode: promoCode.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -249,20 +251,35 @@ export const SubscriptionModal: React.FC = () => {
               )}
             </div>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-[var(--sf-text-muted)]">
-                {paymentMethod === 'card'
-                  ? 'Card Last 4 Digits / Billing Ref'
-                  : 'Your Mobile Money Phone Number'}
-              </label>
-              <input
-                type="text"
-                required
-                value={phoneOrLast4}
-                onChange={(e) => setPhoneOrLast4(e.target.value)}
-                placeholder={paymentMethod === 'card' ? '4242' : '0778612875'}
-                className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#E50914]"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-[var(--sf-text-muted)]">
+                  {paymentMethod === 'card'
+                    ? 'Card Last 4 Digits / Billing Ref'
+                    : 'Your Mobile Money Phone Number'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={phoneOrLast4}
+                  onChange={(e) => setPhoneOrLast4(e.target.value)}
+                  placeholder={paymentMethod === 'card' ? '4242' : '0778612875'}
+                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#E50914]"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-[var(--sf-text-muted)]">
+                  {t('promoCode')}
+                </label>
+                <input
+                  type="text"
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                  placeholder="WELCOME10 / HOLIDAY25"
+                  className="w-full rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-3.5 py-2.5 text-sm uppercase font-mono-num focus:outline-none focus:border-[#E50914]"
+                />
+              </div>
             </div>
 
             <label className="flex items-center gap-2 text-xs text-[var(--sf-text-muted)] cursor-pointer">

@@ -1,5 +1,120 @@
 {
   "adminCredentials": null,
+  "adminRecoveryKeyHash": null,
+  "staffUsers": [
+    {
+      "id": "staff-1",
+      "name": "Biiro Asadi",
+      "email": "biiroasadi804@gmail.com",
+      "username": "biiroasadi",
+      "role": "Owner",
+      "fullAccess": true,
+      "active": true,
+      "twoFactorEnabled": true,
+      "permissions": [
+        "Manage movies and series",
+        "Upload and edit content",
+        "Publish and schedule releases",
+        "Feature content on homepage",
+        "Manage customers",
+        "Access financial reports",
+        "Reset user & staff passwords",
+        "Full Admin Access"
+      ],
+      "passwordHash": "19e7fd9522e5e81c9c731af291cf667b:a5b386382e4eeb7bcab954bac2813f6e811551afcef28d27302cc9fc4a0aad872cc9a9e72e292f180c925e701230477e8d4d78cdb677f8a40f1338b4ce80040a",
+      "createdAt": "2026-12-01T12:00:51.341Z",
+      "updatedAt": "2026-12-01T12:00:51.341Z"
+    },
+    {
+      "id": "staff-2",
+      "name": "Isaac Zacson",
+      "email": "isaac@streamflix.app",
+      "username": "isaaczacson",
+      "role": "Owner",
+      "fullAccess": true,
+      "active": true,
+      "twoFactorEnabled": true,
+      "permissions": [
+        "Manage movies and series",
+        "Upload and edit content",
+        "Publish and schedule releases",
+        "Feature content on homepage",
+        "Manage customers",
+        "Access financial reports",
+        "Reset user & staff passwords",
+        "Full Admin Access"
+      ],
+      "passwordHash": "73057d31b7301ef27f7bcf36f47731ed:1702ec60f4476bd4995691bd3d7ed6d93399f9c087422bc448aa585ae5fed7f1f09edf6aaf53872f57fb3e4a5e006178fee276112291f035413031a8b8963e07",
+      "createdAt": "2026-12-01T12:00:51.341Z",
+      "updatedAt": "2026-12-01T12:00:51.341Z"
+    },
+    {
+      "id": "staff-3",
+      "name": "Claire Dubois",
+      "email": "claire@streamflix.app",
+      "username": "clairedubois",
+      "role": "Content Manager",
+      "fullAccess": false,
+      "active": true,
+      "twoFactorEnabled": true,
+      "permissions": [
+        "Manage movies and series",
+        "Upload and edit content",
+        "Publish and schedule releases",
+        "Feature content on homepage"
+      ],
+      "passwordHash": "a8c24a9028310f900de0e1710a65be3d:70cd583a60713b8463a13c6087bacc2b31d5d45d943789311cd76009c8b58ec767da4d577f4df74dbfa1902da36cafa6ad673ba74f9afc6d57e7f1e2216f8ad2",
+      "createdAt": "2026-12-01T12:00:51.341Z",
+      "updatedAt": "2026-12-01T12:00:51.341Z"
+    },
+    {
+      "id": "staff-4",
+      "name": "David Otieno",
+      "email": "support@streamflix.app",
+      "username": "davidotieno",
+      "role": "Support Agent",
+      "fullAccess": false,
+      "active": true,
+      "twoFactorEnabled": true,
+      "permissions": [
+        "Manage customers",
+        "Reset user & staff passwords"
+      ],
+      "passwordHash": "ac053da4c2c62fd6bbd830dbb441a172:c30a069c7052e8c71d7a753a1839387742ec456df37ea20b38fb41b6468f5186a3f341bea9b98a702687bfbc52103cead00790356f910a58afc9fe40d18e2fc4",
+      "createdAt": "2026-12-01T12:00:51.341Z",
+      "updatedAt": "2026-12-01T12:00:51.341Z"
+    }
+  ],
+  "rolePermissions": {
+    "Owner": [
+      "Manage movies and series",
+      "Upload and edit content",
+      "Publish and schedule releases",
+      "Feature content on homepage",
+      "Manage customers",
+      "Access financial reports",
+      "Reset user & staff passwords",
+      "Full Admin Access"
+    ],
+    "Content Manager": [
+      "Manage movies and series",
+      "Upload and edit content",
+      "Publish and schedule releases",
+      "Feature content on homepage"
+    ],
+    "Support Agent": [
+      "Manage customers",
+      "Reset user & staff passwords"
+    ],
+    "Marketing Manager": [
+      "Feature content on homepage",
+      "Publish and schedule releases"
+    ],
+    "Finance Manager": [
+      "Access financial reports",
+      "Manage customers"
+    ]
+  },
   "settings": {
     "theme": "streamflix-red",
     "activeNotifications": true,
@@ -523,6 +638,8 @@
   ],
   "users": [],
   "activeStreams": {},
+  "devicePairTokens": [],
+  "passwordResets": [],
   "requests": [
     {
       "id": "req-1",
@@ -547,6 +664,193 @@
       "adminMessage": "Scheduled for VJ translation and encoding this week.",
       "createdAt": "2026-11-28T08:00:00.000Z",
       "updatedAt": "2026-11-28T08:00:00.000Z"
+    }
+  ],
+  "supportTickets": [
+    {
+      "id": "tkt-74821",
+      "ticketNumber": "#74821",
+      "userId": "demo-user",
+      "customerName": "Marie K.",
+      "customerEmail": "marie.k@example.com",
+      "subject": "Can't download a movie on Android",
+      "category": "Downloads",
+      "status": "open",
+      "slaHoursLeft": 4,
+      "messages": [
+        {
+          "id": "tm-1",
+          "senderRole": "customer",
+          "senderName": "Marie K.",
+          "text": "Hello, I renewed my monthly pass and need help saving Shadow Over Kampala offline.",
+          "createdAt": "2026-11-28T14:42:00.000Z"
+        }
+      ],
+      "createdAt": "2026-11-28T14:42:00.000Z",
+      "updatedAt": "2026-11-28T14:42:00.000Z"
+    },
+    {
+      "id": "tkt-74820",
+      "ticketNumber": "#74820",
+      "userId": "demo-user-2",
+      "customerName": "Samuel T.",
+      "customerEmail": "samuel.t@example.com",
+      "subject": "Mobile Money confirmation check",
+      "category": "Payments",
+      "status": "in_progress",
+      "slaHoursLeft": 6,
+      "messages": [
+        {
+          "id": "tm-2",
+          "senderRole": "customer",
+          "senderName": "Samuel T.",
+          "text": "I sent UGX 37,000 via MTN MoMo, checking activation status.",
+          "createdAt": "2026-11-28T13:15:00.000Z"
+        }
+      ],
+      "createdAt": "2026-11-28T13:15:00.000Z",
+      "updatedAt": "2026-11-28T13:15:00.000Z"
+    },
+    {
+      "id": "tkt-74819",
+      "ticketNumber": "#74819",
+      "userId": "demo-user-3",
+      "customerName": "Aline B.",
+      "customerEmail": "aline.b@example.com",
+      "subject": "Link Smart TV via QR code",
+      "category": "Account & Devices",
+      "status": "waiting",
+      "slaHoursLeft": 10,
+      "messages": [
+        {
+          "id": "tm-3",
+          "senderRole": "customer",
+          "senderName": "Aline B.",
+          "text": "How do I remove an older phone and link my living room TV?",
+          "createdAt": "2026-11-28T11:02:00.000Z"
+        }
+      ],
+      "createdAt": "2026-11-28T11:02:00.000Z",
+      "updatedAt": "2026-11-28T11:02:00.000Z"
+    },
+    {
+      "id": "tkt-74817",
+      "ticketNumber": "#74817",
+      "userId": "demo-user-4",
+      "customerName": "Daniel M.",
+      "customerEmail": "daniel.m@example.com",
+      "subject": "Password recovery assistance",
+      "category": "Password Reset",
+      "status": "resolved",
+      "slaHoursLeft": 0,
+      "messages": [
+        {
+          "id": "tm-4",
+          "senderRole": "admin",
+          "senderName": "StreamFlix Support",
+          "text": "Password reset instructions verified via Google Sign-In.",
+          "createdAt": "2026-11-27T15:10:00.000Z"
+        }
+      ],
+      "createdAt": "2026-11-27T15:10:00.000Z",
+      "updatedAt": "2026-11-27T15:10:00.000Z"
+    }
+  ],
+  "cannedReplies": [
+    {
+      "id": "can-1",
+      "title": "Mobile Money Verification",
+      "category": "Payments",
+      "text": "Please confirm your MTN MoMo / Airtel Money transaction ID and registered email so we can verify and extend your pass immediately."
+    },
+    {
+      "id": "can-2",
+      "title": "Link New Device with QR",
+      "category": "Account & Devices",
+      "text": "Open My Account -> Linked Devices -> Link Another Device to generate a QR code and scan it from your TV, tablet, or phone."
+    },
+    {
+      "id": "can-3",
+      "title": "Offline MP4 Download Guide",
+      "category": "Downloads",
+      "text": "Tap Direct Download on any published movie with MP4 Ready. Each monthly cycle includes 10 movies and 10 series seasons."
+    }
+  ],
+  "banners": [
+    {
+      "id": "ban-1",
+      "title": "Shadow Over Kampala · VJ Junior",
+      "subtitle": "Now Streaming in 1080p HD · French & English Subtitles",
+      "imageUrl": "/src/assets/images/hero_showcase_banner_1795980291676.jpg",
+      "active": true,
+      "createdAt": "2026-12-01T12:00:45.821Z",
+      "updatedAt": "2026-12-01T12:00:45.821Z"
+    },
+    {
+      "id": "ban-2",
+      "title": "Savanna Chronicles · Season 2",
+      "subtitle": "Watch & Download All Episodes Offline",
+      "imageUrl": "/src/assets/images/poster_adventure_savanna_1795980292713.jpg",
+      "active": true,
+      "createdAt": "2026-12-01T12:00:45.821Z",
+      "updatedAt": "2026-12-01T12:00:45.821Z"
+    }
+  ],
+  "discountCodes": [
+    {
+      "id": "disc-1",
+      "code": "WELCOME10",
+      "discountPercent": 10,
+      "usageCount": 42,
+      "maxUses": 1000,
+      "expiresAt": "2026-12-31",
+      "active": true,
+      "createdAt": "2026-12-01T12:00:45.821Z",
+      "updatedAt": "2026-12-01T12:00:45.821Z"
+    },
+    {
+      "id": "disc-2",
+      "code": "REACTIVATE",
+      "discountPercent": 20,
+      "usageCount": 18,
+      "maxUses": 500,
+      "expiresAt": "2026-12-31",
+      "active": true,
+      "createdAt": "2026-12-01T12:00:45.821Z",
+      "updatedAt": "2026-12-01T12:00:45.821Z"
+    },
+    {
+      "id": "disc-3",
+      "code": "HOLIDAY25",
+      "discountPercent": 25,
+      "usageCount": 29,
+      "maxUses": 800,
+      "expiresAt": "2027-01-10",
+      "active": true,
+      "createdAt": "2026-12-01T12:00:45.821Z",
+      "updatedAt": "2026-12-01T12:00:45.821Z"
+    }
+  ],
+  "campaigns": [
+    {
+      "id": "cmp-1",
+      "name": "Holiday Unlimited VJ Pass",
+      "channel": "In-App Banner + Push + WhatsApp",
+      "status": "active",
+      "reach": 5820,
+      "conversions": 734,
+      "startDate": "2026-11-20",
+      "endDate": "2027-01-10"
+    },
+    {
+      "id": "cmp-2",
+      "name": "French Cinema Weekend Spotlight",
+      "channel": "Email + Notifications",
+      "status": "active",
+      "reach": 3410,
+      "conversions": 412,
+      "startDate": "2026-11-25",
+      "endDate": "2026-12-15"
     }
   ],
   "transactions": [],

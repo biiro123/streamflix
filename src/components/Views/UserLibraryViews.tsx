@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Bell,
   Bookmark,
   CheckCheck,
   Clock,
+  Copy,
   CreditCard,
   Download,
   HardDrive,
@@ -11,11 +13,15 @@ import {
   MessageSquarePlus,
   Monitor,
   Play,
+  QrCode,
+  RefreshCw,
   ShieldCheck,
+  Smartphone,
   Trash2,
   User,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { GoogleBadgeIcon } from '../AuthModal';
 import { PagePager } from '../PagePager';
 import { TitleCard } from '../TitleCard';
 
@@ -424,12 +430,67 @@ export const AccountView: React.FC = () => {
     logoutCustomer,
     refreshUserState,
     setCustomerAuth,
+    loginWithGoogle,
+    googleLoading,
     navigate,
     lang,
     setLang,
     t,
     showToast,
   } = useApp();
+
+  const [pairCode, setPairCode] = useState<string | null>(null);
+  const [pairExpiresAt, setPairExpiresAt] = useState<number | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [generatingQr, setGeneratingQr] = useState(false);
+
+  useEffect(() => {
+    if (!pairCode) {
+      setQrDataUrl(null);
+      return;
+    }
+    const pairUrl = `${window.location.origin}/?pairCode=${encodeURIComponent(pairCode)}`;
+    QRCode.toDataURL(pairUrl, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#0D0D0D', light: '#FFFFFF' },
+    })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => setQrDataUrl(null));
+  }, [pairCode]);
+
+  const generateQrPairCode = async () => {
+    if (!userToken) return;
+    setGeneratingQr(true);
+    try {
+      const res = await fetch('/api/devices/pair-token', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      const data = await res.json();
+      if (res.ok && data.pairCode) {
+        setPairCode(data.pairCode);
+        setPairExpiresAt(data.expiresAt || null);
+      } else {
+        showToast(data.error || 'Could not generate pairing QR code.');
+      }
+    } finally {
+      setGeneratingQr(false);
+    }
+  };
+
+  const removeLinkedDevice = async (deviceId: string) => {
+    if (!userToken) return;
+    const res = await fetch(`/api/devices/linked/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.user) setCustomerAuth(userToken, data.user);
+      showToast('Linked device removed.');
+    }
+  };
 
   if (!user || !userToken) {
     return (
@@ -439,9 +500,18 @@ export const AccountView: React.FC = () => {
           <User className="w-10 h-10 text-[#E50914] mx-auto" />
           <h2 className="font-display text-xl font-bold">StreamFlix Account</h2>
           <p className="text-sm text-[var(--sf-text-muted)]">
-            Register or sign in to manage your subscription, 5 simultaneous stream devices, 10 movies + 10 series seasons offline downloads, watchlist, and requests.
+            Register or sign in with Google to manage your subscription, QR-linked TVs &amp; devices, 5 simultaneous stream devices, and offline downloads.
           </p>
-          <div className="flex items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            disabled={googleLoading}
+            onClick={() => loginWithGoogle()}
+            className="w-full inline-flex items-center justify-center gap-2.5 rounded-lg bg-white hover:bg-white/90 text-[#111111] px-5 py-2.5 text-sm font-semibold min-h-[44px]"
+          >
+            <GoogleBadgeIcon className="w-4 h-4" />
+            <span>{googleLoading ? '...' : t('continueWithGoogle')}</span>
+          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <button
               type="button"
               onClick={() => {
@@ -461,6 +531,17 @@ export const AccountView: React.FC = () => {
               className="rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-5 py-2.5 text-sm font-semibold min-h-[44px]"
             >
               {t('register')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthModalInitialMode('pair');
+                setShowAuthModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] px-4 py-2.5 text-sm font-semibold min-h-[44px]"
+            >
+              <QrCode className="w-4 h-4 text-[#E50914]" />
+              <span>{t('pairDevice')}</span>
             </button>
           </div>
         </div>
@@ -641,6 +722,108 @@ export const AccountView: React.FC = () => {
                 </button>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* Link Another Device via Scan QR Code */}
+      <div className="rounded-xl border border-[var(--sf-border)] bg-[var(--sf-surface)] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-bold flex items-center gap-2">
+              <QrCode className="w-5 h-5 text-[#E50914]" />
+              <span>{t('linkDeviceQr')}</span>
+            </h2>
+            <p className="text-xs text-[var(--sf-text-muted)] mt-0.5">{t('scanQrToLink')}</p>
+          </div>
+          <button
+            type="button"
+            disabled={generatingQr}
+            onClick={generateQrPairCode}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-4 py-2 text-xs font-semibold text-white min-h-[40px]"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${generatingQr ? 'animate-spin' : ''}`} />
+            <span>{pairCode ? 'Refresh QR Code' : 'Generate QR Code'}</span>
+          </button>
+        </div>
+
+        {pairCode && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-center rounded-xl border border-[var(--sf-border)] bg-[var(--sf-bg)] p-4">
+            <div className="flex flex-col items-center justify-center gap-2">
+              {qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt="Scan QR code to link StreamFlix device"
+                  className="w-44 h-44 rounded-xl bg-white p-2 border border-white/20"
+                />
+              ) : (
+                <div className="w-44 h-44 rounded-xl bg-white/10 flex items-center justify-center text-xs">
+                  Generating QR...
+                </div>
+              )}
+              <span className="text-[11px] text-[var(--sf-text-muted)]">
+                Valid for 10 minutes
+                {pairExpiresAt ? ` (until ${new Date(pairExpiresAt).toLocaleTimeString()})` : ''}
+              </span>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="font-semibold text-sm">
+                {lang === 'fr' ? 'Ou entrez ce code sur votre TV / téléphone :' : 'Or enter this pairing code on your TV or second phone:'}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="rounded-lg border border-[#E50914]/50 bg-[#E50914]/10 px-4 py-2 font-mono-num text-xl font-bold tracking-widest text-white">
+                  {pairCode}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const link = `${window.location.origin}/?pairCode=${encodeURIComponent(pairCode)}`;
+                    navigator.clipboard.writeText(link).then(() => showToast('Pairing link copied!'));
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-surface)] px-3 py-2 text-xs font-semibold hover:border-[#E50914]"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy Link</span>
+                </button>
+              </div>
+              <p className="text-[var(--sf-text-muted)]">
+                Open StreamFlix on your second phone, tablet, laptop, or Smart TV, choose <strong>Pair with Code</strong> in Sign In, or scan this QR code directly with your camera.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {(user.linkedDevices || []).length > 0 && (
+          <div className="space-y-2 pt-2">
+            <div className="text-xs font-semibold text-[var(--sf-text-muted)]">
+              Linked Devices ({user.linkedDevices?.length})
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {(user.linkedDevices || []).map((dev) => (
+                <div
+                  key={dev.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] p-3"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Smartphone className="w-4 h-4 text-[#22C55E] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{dev.deviceName}</div>
+                      <div className="text-[11px] text-[var(--sf-text-muted)] truncate">
+                        {dev.platform} · Linked {new Date(dev.linkedAt).toLocaleDateString()}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeLinkedDevice(dev.id)}
+                    className="rounded border border-[var(--sf-border)] px-2.5 py-1 text-[11px] hover:border-[#E50914] hover:text-[#E50914]"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

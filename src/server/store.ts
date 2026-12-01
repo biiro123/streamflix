@@ -5,12 +5,18 @@ import type {
   ActiveStreamSession,
   AppSettings,
   AuditLogEntry,
+  CannedReply,
   ChatMessage,
+  DiscountCode,
   DownloadLedgerEntry,
+  MarketingBanner,
+  MarketingCampaign,
   MovieRequest,
   NotificationItem,
-  PaymentMethod,
   PlanId,
+  StaffRole,
+  StaffUser,
+  SupportTicket,
   TitleItem,
   TransactionRecord,
   UserProfile,
@@ -32,13 +38,40 @@ export interface StoredAdminCredentials {
   updatedAt: string;
 }
 
+export interface StoredStaffUser extends StaffUser {
+  passwordHash: string;
+}
+
+export interface DevicePairToken {
+  code: string;
+  userId: string;
+  expiresAt: number;
+}
+
+export interface PasswordResetEntry {
+  email: string;
+  role: 'user' | 'admin';
+  codeHash: string;
+  expiresAt: number;
+}
+
 export interface DatabaseSchema {
   adminCredentials: StoredAdminCredentials | null;
+  adminRecoveryKeyHash: string | null;
+  staffUsers: StoredStaffUser[];
+  rolePermissions: Record<StaffRole, string[]>;
   settings: AppSettings;
   titles: TitleItem[];
   users: StoredUser[];
   activeStreams: Record<string, ActiveStreamSession[]>; // userId -> active sessions
+  devicePairTokens: DevicePairToken[];
+  passwordResets: PasswordResetEntry[];
   requests: MovieRequest[];
+  supportTickets: SupportTicket[];
+  cannedReplies: CannedReply[];
+  banners: MarketingBanner[];
+  discountCodes: DiscountCode[];
+  campaigns: MarketingCampaign[];
   transactions: TransactionRecord[];
   notifications: Omit<NotificationItem, 'read'>[];
   chatMessages: ChatMessage[];
@@ -447,14 +480,302 @@ const INITIAL_REQUESTS: MovieRequest[] = [
   },
 ];
 
+export const ALL_ADMIN_PERMISSIONS = [
+  'Manage movies and series',
+  'Upload and edit content',
+  'Publish and schedule releases',
+  'Feature content on homepage',
+  'Manage customers',
+  'Access financial reports',
+  'Reset user & staff passwords',
+  'Full Admin Access',
+];
+
+const DEFAULT_ROLE_PERMISSIONS: Record<StaffRole, string[]> = {
+  Owner: [...ALL_ADMIN_PERMISSIONS],
+  'Content Manager': [
+    'Manage movies and series',
+    'Upload and edit content',
+    'Publish and schedule releases',
+    'Feature content on homepage',
+  ],
+  'Support Agent': ['Manage customers', 'Reset user & staff passwords'],
+  'Marketing Manager': ['Feature content on homepage', 'Publish and schedule releases'],
+  'Finance Manager': ['Access financial reports', 'Manage customers'],
+};
+
+function createDefaultStaff(): StoredStaffUser[] {
+  const now = nowIso();
+  return [
+    {
+      id: 'staff-1',
+      name: 'Biiro Asadi',
+      email: 'biiroasadi804@gmail.com',
+      username: 'biiroasadi',
+      role: 'Owner',
+      fullAccess: true,
+      active: true,
+      twoFactorEnabled: true,
+      permissions: [...DEFAULT_ROLE_PERMISSIONS.Owner],
+      passwordHash: hashPassword(crypto.randomBytes(16).toString('hex')),
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'staff-2',
+      name: 'Isaac Zacson',
+      email: 'isaac@streamflix.app',
+      username: 'isaaczacson',
+      role: 'Owner',
+      fullAccess: true,
+      active: true,
+      twoFactorEnabled: true,
+      permissions: [...DEFAULT_ROLE_PERMISSIONS.Owner],
+      passwordHash: hashPassword(crypto.randomBytes(16).toString('hex')),
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'staff-3',
+      name: 'Claire Dubois',
+      email: 'claire@streamflix.app',
+      username: 'clairedubois',
+      role: 'Content Manager',
+      fullAccess: false,
+      active: true,
+      twoFactorEnabled: true,
+      permissions: [...DEFAULT_ROLE_PERMISSIONS['Content Manager']],
+      passwordHash: hashPassword(crypto.randomBytes(16).toString('hex')),
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'staff-4',
+      name: 'David Otieno',
+      email: 'support@streamflix.app',
+      username: 'davidotieno',
+      role: 'Support Agent',
+      fullAccess: false,
+      active: true,
+      twoFactorEnabled: true,
+      permissions: [...DEFAULT_ROLE_PERMISSIONS['Support Agent']],
+      passwordHash: hashPassword(crypto.randomBytes(16).toString('hex')),
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+const DEFAULT_TICKETS: SupportTicket[] = [
+  {
+    id: 'tkt-74821',
+    ticketNumber: '#74821',
+    userId: 'demo-user',
+    customerName: 'Marie K.',
+    customerEmail: 'marie.k@example.com',
+    subject: "Can't download a movie on Android",
+    category: 'Downloads',
+    status: 'open',
+    slaHoursLeft: 4,
+    messages: [
+      {
+        id: 'tm-1',
+        senderRole: 'customer',
+        senderName: 'Marie K.',
+        text: 'Hello, I renewed my monthly pass and need help saving Shadow Over Kampala offline.',
+        createdAt: '2026-11-28T14:42:00.000Z',
+      },
+    ],
+    createdAt: '2026-11-28T14:42:00.000Z',
+    updatedAt: '2026-11-28T14:42:00.000Z',
+  },
+  {
+    id: 'tkt-74820',
+    ticketNumber: '#74820',
+    userId: 'demo-user-2',
+    customerName: 'Samuel T.',
+    customerEmail: 'samuel.t@example.com',
+    subject: 'Mobile Money confirmation check',
+    category: 'Payments',
+    status: 'in_progress',
+    slaHoursLeft: 6,
+    messages: [
+      {
+        id: 'tm-2',
+        senderRole: 'customer',
+        senderName: 'Samuel T.',
+        text: 'I sent UGX 37,000 via MTN MoMo, checking activation status.',
+        createdAt: '2026-11-28T13:15:00.000Z',
+      },
+    ],
+    createdAt: '2026-11-28T13:15:00.000Z',
+    updatedAt: '2026-11-28T13:15:00.000Z',
+  },
+  {
+    id: 'tkt-74819',
+    ticketNumber: '#74819',
+    userId: 'demo-user-3',
+    customerName: 'Aline B.',
+    customerEmail: 'aline.b@example.com',
+    subject: 'Link Smart TV via QR code',
+    category: 'Account & Devices',
+    status: 'waiting',
+    slaHoursLeft: 10,
+    messages: [
+      {
+        id: 'tm-3',
+        senderRole: 'customer',
+        senderName: 'Aline B.',
+        text: 'How do I remove an older phone and link my living room TV?',
+        createdAt: '2026-11-28T11:02:00.000Z',
+      },
+    ],
+    createdAt: '2026-11-28T11:02:00.000Z',
+    updatedAt: '2026-11-28T11:02:00.000Z',
+  },
+  {
+    id: 'tkt-74817',
+    ticketNumber: '#74817',
+    userId: 'demo-user-4',
+    customerName: 'Daniel M.',
+    customerEmail: 'daniel.m@example.com',
+    subject: 'Password recovery assistance',
+    category: 'Password Reset',
+    status: 'resolved',
+    slaHoursLeft: 0,
+    messages: [
+      {
+        id: 'tm-4',
+        senderRole: 'admin',
+        senderName: 'StreamFlix Support',
+        text: 'Password reset instructions verified via Google Sign-In.',
+        createdAt: '2026-11-27T15:10:00.000Z',
+      },
+    ],
+    createdAt: '2026-11-27T15:10:00.000Z',
+    updatedAt: '2026-11-27T15:10:00.000Z',
+  },
+];
+
+const DEFAULT_CANNED_REPLIES: CannedReply[] = [
+  {
+    id: 'can-1',
+    title: 'Mobile Money Verification',
+    category: 'Payments',
+    text: 'Please confirm your MTN MoMo / Airtel Money transaction ID and registered email so we can verify and extend your pass immediately.',
+  },
+  {
+    id: 'can-2',
+    title: 'Link New Device with QR',
+    category: 'Account & Devices',
+    text: 'Open My Account -> Linked Devices -> Link Another Device to generate a QR code and scan it from your TV, tablet, or phone.',
+  },
+  {
+    id: 'can-3',
+    title: 'Offline MP4 Download Guide',
+    category: 'Downloads',
+    text: 'Tap Direct Download on any published movie with MP4 Ready. Each monthly cycle includes 10 movies and 10 series seasons.',
+  },
+];
+
+const DEFAULT_BANNERS: MarketingBanner[] = [
+  {
+    id: 'ban-1',
+    title: 'Shadow Over Kampala · VJ Junior',
+    subtitle: 'Now Streaming in 1080p HD · French & English Subtitles',
+    imageUrl: '/src/assets/images/hero_showcase_banner_1795980291676.jpg',
+    active: true,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  },
+  {
+    id: 'ban-2',
+    title: 'Savanna Chronicles · Season 2',
+    subtitle: 'Watch & Download All Episodes Offline',
+    imageUrl: '/src/assets/images/poster_adventure_savanna_1795980292713.jpg',
+    active: true,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  },
+];
+
+const DEFAULT_DISCOUNTS: DiscountCode[] = [
+  {
+    id: 'disc-1',
+    code: 'WELCOME10',
+    discountPercent: 10,
+    usageCount: 42,
+    maxUses: 1000,
+    expiresAt: '2026-12-31',
+    active: true,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  },
+  {
+    id: 'disc-2',
+    code: 'REACTIVATE',
+    discountPercent: 20,
+    usageCount: 18,
+    maxUses: 500,
+    expiresAt: '2026-12-31',
+    active: true,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  },
+  {
+    id: 'disc-3',
+    code: 'HOLIDAY25',
+    discountPercent: 25,
+    usageCount: 29,
+    maxUses: 800,
+    expiresAt: '2027-01-10',
+    active: true,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  },
+];
+
+const DEFAULT_CAMPAIGNS: MarketingCampaign[] = [
+  {
+    id: 'cmp-1',
+    name: 'Holiday Unlimited VJ Pass',
+    channel: 'In-App Banner + Push + WhatsApp',
+    status: 'active',
+    reach: 5820,
+    conversions: 734,
+    startDate: '2026-11-20',
+    endDate: '2027-01-10',
+  },
+  {
+    id: 'cmp-2',
+    name: 'French Cinema Weekend Spotlight',
+    channel: 'Email + Notifications',
+    status: 'active',
+    reach: 3410,
+    conversions: 412,
+    startDate: '2026-11-25',
+    endDate: '2026-12-15',
+  },
+];
+
 function createDefaultDb(): DatabaseSchema {
   return {
     adminCredentials: null,
+    adminRecoveryKeyHash: null,
+    staffUsers: createDefaultStaff(),
+    rolePermissions: { ...DEFAULT_ROLE_PERMISSIONS },
     settings: INITIAL_SETTINGS,
     titles: INITIAL_TITLES,
     users: [],
     activeStreams: {},
+    devicePairTokens: [],
+    passwordResets: [],
     requests: INITIAL_REQUESTS,
+    supportTickets: DEFAULT_TICKETS,
+    cannedReplies: DEFAULT_CANNED_REPLIES,
+    banners: DEFAULT_BANNERS,
+    discountCodes: DEFAULT_DISCOUNTS,
+    campaigns: DEFAULT_CAMPAIGNS,
     transactions: [],
     notifications: INITIAL_NOTIFICATIONS,
     chatMessages: [
@@ -473,6 +794,8 @@ function createDefaultDb(): DatabaseSchema {
         actor: 'system',
         action: 'Platform initialized',
         target: 'StreamFlix Core v2.0',
+        details: '3 Full-Access Admin slots configured',
+        ipAddress: '127.0.0.1',
         createdAt: nowIso(),
       },
     ],
@@ -493,16 +816,28 @@ export function loadDb(): DatabaseSchema {
   }
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as DatabaseSchema;
-    if (
-      parsed.settings &&
-      (!parsed.settings.supportFacebook || parsed.settings.supportFacebook === 'StreamFlixAfrica')
-    ) {
-      parsed.settings.supportFacebook = 'Biiro Asadi';
-      saveDb(parsed);
+    const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
+    const defaults = createDefaultDb();
+    const hydrated: DatabaseSchema = {
+      ...defaults,
+      ...parsed,
+      settings: { ...defaults.settings, ...(parsed.settings || {}) },
+      staffUsers: Array.isArray(parsed.staffUsers) && parsed.staffUsers.length > 0 ? parsed.staffUsers : defaults.staffUsers,
+      rolePermissions: parsed.rolePermissions || defaults.rolePermissions,
+      supportTickets: Array.isArray(parsed.supportTickets) ? parsed.supportTickets : defaults.supportTickets,
+      cannedReplies: Array.isArray(parsed.cannedReplies) ? parsed.cannedReplies : defaults.cannedReplies,
+      banners: Array.isArray(parsed.banners) ? parsed.banners : defaults.banners,
+      discountCodes: Array.isArray(parsed.discountCodes) ? parsed.discountCodes : defaults.discountCodes,
+      campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : defaults.campaigns,
+      devicePairTokens: Array.isArray(parsed.devicePairTokens) ? parsed.devicePairTokens : [],
+      passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
+      adminRecoveryKeyHash: parsed.adminRecoveryKeyHash ?? null,
+    };
+    if (!hydrated.settings.supportFacebook || hydrated.settings.supportFacebook === 'StreamFlixAfrica') {
+      hydrated.settings.supportFacebook = 'Biiro Asadi';
     }
-    cachedDb = parsed;
-    return parsed;
+    cachedDb = hydrated;
+    return hydrated;
   } catch {
     const initial = createDefaultDb();
     saveDb(initial);
@@ -527,11 +862,18 @@ export function sanitizeUser(user: StoredUser): UserProfile {
     fullName: user.fullName,
     phone: user.phone,
     language: user.language,
+    authProvider: user.authProvider || 'email',
     privacyShowHistory: user.privacyShowHistory,
     privacyMarketingConsent: user.privacyMarketingConsent,
+    linkedDevices: user.linkedDevices || [],
     subscription: user.subscription,
     createdAt: user.createdAt,
   };
+}
+
+export function sanitizeStaff(staff: StoredStaffUser): StaffUser {
+  const { passwordHash: _ph, ...safe } = staff;
+  return safe;
 }
 
 export function isSubscriptionActive(sub: UserProfile['subscription']): boolean {

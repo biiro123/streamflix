@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Bookmark, Download, Lock, Play, Tv, X } from 'lucide-react';
+import { Bookmark, Download, Lock, Play, Share2, Tv, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export const TitleDetailModal: React.FC = () => {
   const {
     selectedTitle,
     setSelectedTitle,
+    setShareTarget,
     titles,
     lang,
     t,
@@ -14,6 +15,7 @@ export const TitleDetailModal: React.FC = () => {
     toggleWatchlist,
     watchlist,
     hasActiveSubscription,
+    isAdminLoggedIn,
   } = useApp();
   const [selectedSeasonIdx, setSelectedSeasonIdx] = useState(0);
 
@@ -62,8 +64,18 @@ export const TitleDetailModal: React.FC = () => {
 
           <div className="absolute bottom-4 left-6 right-6">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#E2E2E2] mb-1.5">
-              <span className={selectedTitle.isFree ? 'text-[#22C55E] font-semibold' : 'text-[#E50914] font-semibold'}>
-                {selectedTitle.isFree ? t('freeBadge') : t('paidBadge')}
+              <span
+                className={
+                  selectedTitle.isFree || isAdminLoggedIn
+                    ? 'text-[#22C55E] font-semibold'
+                    : 'text-[#E50914] font-semibold'
+                }
+              >
+                {isAdminLoggedIn && !selectedTitle.isFree
+                  ? t('adminFreeAccess')
+                  : selectedTitle.isFree
+                  ? t('freeBadge')
+                  : t('paidBadge')}
               </span>
               <span>·</span>
               <span className="tabular-nums">{selectedTitle.year}</span>
@@ -92,7 +104,7 @@ export const TitleDetailModal: React.FC = () => {
               }
               className="inline-flex items-center gap-2 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-5 py-2.5 text-sm font-semibold text-white min-h-[44px]"
             >
-              {selectedTitle.isFree || hasActiveSubscription ? (
+              {selectedTitle.isFree || hasActiveSubscription || isAdminLoggedIn ? (
                 <Play className="w-4 h-4 fill-current" />
               ) : (
                 <Lock className="w-4 h-4" />
@@ -129,6 +141,15 @@ export const TitleDetailModal: React.FC = () => {
             >
               <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-current text-[#E50914]' : ''}`} />
               <span>{isSaved ? t('inWatchlist') : t('addToWatchlist')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShareTarget(selectedTitle)}
+              className="inline-flex items-center gap-2 rounded-lg border border-[var(--sf-border)] bg-[var(--sf-bg)] hover:border-[#E50914] px-4 py-2.5 text-sm font-semibold min-h-[44px]"
+            >
+              <Share2 className="w-4 h-4 text-[#E50914]" />
+              <span>{t('shareMovie')}</span>
             </button>
           </div>
 

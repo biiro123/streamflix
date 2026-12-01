@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bookmark, Download, Film, Play } from 'lucide-react';
+import { Bookmark, Download, Film, Play, Share2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { TitleItem } from '../types';
 
@@ -8,7 +8,17 @@ interface TitleCardProps {
 }
 
 export const TitleCard: React.FC<TitleCardProps> = ({ title }) => {
-  const { lang, t, setSelectedTitle, openWatch, triggerDownload, toggleWatchlist, watchlist } = useApp();
+  const {
+    lang,
+    t,
+    setSelectedTitle,
+    setShareTarget,
+    openWatch,
+    triggerDownload,
+    toggleWatchlist,
+    watchlist,
+    isAdminLoggedIn,
+  } = useApp();
   const [imgError, setImgError] = useState(false);
 
   const displayTitle = lang === 'fr' && title.titleFr ? title.titleFr : title.title;
@@ -49,8 +59,14 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title }) => {
 
         {/* Clean unboxed top access label */}
         <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between text-[11px] font-semibold">
-          <span className={title.isFree ? 'text-[#22C55E] bg-black/75 px-2 py-0.5 rounded' : 'text-white bg-[#E50914] px-2 py-0.5 rounded'}>
-            {title.isFree ? t('freeBadge') : t('paidBadge')}
+          <span
+            className={
+              title.isFree || isAdminLoggedIn
+                ? 'text-[#22C55E] bg-black/75 px-2 py-0.5 rounded'
+                : 'text-white bg-[#E50914] px-2 py-0.5 rounded'
+            }
+          >
+            {isAdminLoggedIn && !title.isFree ? 'Admin Free' : title.isFree ? t('freeBadge') : t('paidBadge')}
           </span>
           <span className="text-white/90 bg-black/75 px-2 py-0.5 rounded font-mono-num">
             {title.type === 'series' ? 'SERIES' : 'HD'}
@@ -58,16 +74,16 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title }) => {
         </div>
 
         {/* Bottom quick action strip */}
-        <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center gap-1.5">
+        <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center gap-1">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               openWatch(title);
             }}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-2.5 py-2 text-xs font-semibold text-white transition-colors min-h-[38px]"
+            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#E50914] hover:bg-[#f41824] px-2 py-2 text-xs font-semibold text-white transition-colors min-h-[36px]"
           >
-            <Play className="w-3.5 h-3.5 fill-current" />
+            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
             <span className="truncate">{t('watchNow')}</span>
           </button>
           <button
@@ -76,7 +92,7 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title }) => {
               e.stopPropagation();
               triggerDownload(title, 1);
             }}
-            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-black/80 hover:bg-black text-white border border-white/15 transition-colors"
+            className="min-h-[36px] min-w-[34px] flex items-center justify-center rounded-lg bg-black/80 hover:bg-black text-white border border-white/15 transition-colors"
             title={t('downloadNow')}
             aria-label={t('downloadNow')}
           >
@@ -88,7 +104,7 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title }) => {
               e.stopPropagation();
               toggleWatchlist(title.id);
             }}
-            className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border transition-colors ${
+            className={`min-h-[36px] min-w-[34px] flex items-center justify-center rounded-lg border transition-colors ${
               isSaved
                 ? 'bg-[#E50914]/25 border-[#E50914] text-white'
                 : 'bg-black/80 hover:bg-black text-white border-white/15'
@@ -97,6 +113,18 @@ export const TitleCard: React.FC<TitleCardProps> = ({ title }) => {
             aria-label={t('addToWatchlist')}
           >
             <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShareTarget(title);
+            }}
+            className="min-h-[36px] min-w-[34px] flex items-center justify-center rounded-lg bg-black/80 hover:bg-black text-white border border-white/15 transition-colors"
+            title={t('shareMovie')}
+            aria-label={t('shareMovie')}
+          >
+            <Share2 className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

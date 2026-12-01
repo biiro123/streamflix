@@ -1,4 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  fetchPublishedTitlesFromFirestore,
+  signInWithGooglePopup,
+  signOutFirebase,
+  syncUserProfileToFirestore,
+} from '../firebase';
 import { NAV_ORDER, translations } from '../i18n/translations';
 import type {
   ActiveStreamSession,
@@ -6,13 +12,17 @@ import type {
   DownloadLedgerEntry,
   Episode,
   Language,
+  MarketingBanner,
   MovieRequest,
   NavPage,
   NotificationItem,
+  StaffUser,
   TitleItem,
   UserProfile,
   WatchHistoryItem,
 } from '../types';
+
+export type AuthModalMode = 'login' | 'register' | 'forgot' | 'pair';
 
 interface AppContextValue {
   lang: Language;
@@ -24,6 +34,7 @@ interface AppContextValue {
   goNext: () => void;
   canGoBack: boolean;
   titles: TitleItem[];
+  banners: MarketingBanner[];
   settings: AppSettings;
   refreshCatalog: () => Promise<void>;
   user: UserProfile | null;
@@ -36,8 +47,16 @@ interface AppContextValue {
   requests: MovieRequest[];
   adminToken: string | null;
   adminUsername: string | null;
-  setAdminAuth: (token: string | null, username: string | null) => void;
+  adminStaff: StaffUser | null;
+  isAdminLoggedIn: boolean;
+  setAdminAuth: (token: string | null, username: string | null, staff?: StaffUser | null) => void;
   setCustomerAuth: (token: string | null, user: UserProfile | null) => void;
+  loginWithGoogle: () => Promise<boolean>;
+  googleLoading: boolean;
+  showGoogleWelcome: boolean;
+  dismissGoogleWelcome: () => void;
+  initialPairCode: string | null;
+  completeDevicePairing: (code: string) => Promise<{ ok: boolean; error?: string }>;
   refreshUserState: (overrideToken?: string) => Promise<void>;
   refreshNotifications: () => Promise<void>;
   refreshRequests: () => Promise<void>;
@@ -45,6 +64,8 @@ interface AppContextValue {
   hasActiveSubscription: boolean;
   selectedTitle: TitleItem | null;
   setSelectedTitle: (title: TitleItem | null) => void;
+  shareTarget: TitleItem | null;
+  setShareTarget: (title: TitleItem | null) => void;
   playingContext: { title: TitleItem; episode?: Episode; seasonNumber?: number } | null;
   closePlayer: () => void;
   openWatch: (title: TitleItem, episode?: Episode, seasonNumber?: number) => void;
@@ -52,8 +73,8 @@ interface AppContextValue {
   toggleWatchlist: (titleId: string) => Promise<void>;
   showAuthModal: boolean;
   setShowAuthModal: (v: boolean) => void;
-  authModalInitialMode: 'login' | 'register';
-  setAuthModalInitialMode: (m: 'login' | 'register') => void;
+  authModalInitialMode: AuthModalMode;
+  setAuthModalInitialMode: (m: AuthModalMode) => void;
   showSubModal: boolean;
   setShowSubModal: (v: boolean) => void;
   toast: string | null;
@@ -86,6 +107,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [page, setPage] = useState<NavPage>('home');
   const [pageHistory, setPageHistory] = useState<NavPage[]>(['home']);
   const [titles, setTitles] = useState<TitleItem[]>([]);
+  const [banners, setBanners] = useState<MarketingBanner[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   const [userToken, setUserToken] = useState<string | null>(null);
@@ -99,24 +121,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminUsername, setAdminUsername] = useState<string | null>(null);
+  const [adminStaff, setAdminStaff] = useState<StaffUser | null>(null);
 
   const [selectedTitle, setSelectedTitle] = useState<TitleItem | null>(null);
+  const [shareTarget, setShareTarget] = useState<TitleItem | null>(null);
   const [playingContext, setPlayingContext] = useState<{
     title: TitleItem;
     episode?: Episode;
     seasonNumber?: number;
   } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [authModalInitialMode, setAuthModalInitialMode] = useState<'login' | 'register'>('login');
+  const [authModalInitialMode, setAuthModalInitialMode] = useState<AuthModalMode>('login');
   const [showSubModal, setShowSubModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [showGoogleWelcome, setShowGoogleWelcome] = useState(true);
+  const [initialPairCode, setInitialPairCode] = useState<string | null>(null);
+  const [pendingSharedTitleId, setPendingSharedTitleId] = useState<string | null>(null);
+
+  const isAdminLoggedIn = Boolean(adminToken);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 4200);
+    }, 4500);
   }, []);
 
   const t = useCallback(
@@ -158,12 +188,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const refreshCatalog = useCallback(async () => {
     try {
-      const res = await fetch('/api/catalog');
-      if (res.ok) {
-        const data = await res.json();
-        setTitles(data.titles || []);
-        if (data.settings) setSettings(data.settings);
+      const [apiRes, firestoreTitles] = await Promise.all([
+        fetch('/api/catalog').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetchPublishedTitlesFromFirestore().catch(() => [] as TitleItem[]),
+      ]);
+
+      const serverTitles: TitleItem[] = Array.isArray(apiRes?.titles) ? apiRes.titles : [];
+      const mergedMap = new Map<string, TitleItem>();
+      for (const item of serverTitles) {
+        mergedMap.set(item.id, item);
       }
+      for (const fItem of firestoreTitles) {
+        if (!mergedMap.has(fItem.id)) {
+          mergedMap.set(fItem.id, fItem);
+        }
+      }
+      setTitles(Array.from(mergedMap.values()));
+
+      if (apiRes?.settings) setSettings(apiRes.settings);
+      if (Array.isArray(apiRes?.banners)) setBanners(apiRes.banners);
     } catch {
       // ignore
     }
@@ -221,6 +264,84 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [userToken]
   );
 
+  // Sync Firestore titles back to server when an admin logs in so uploaded titles never disappear
+  useEffect(() => {
+    if (!adminToken) return;
+    fetchPublishedTitlesFromFirestore()
+      .then((fTitles) => {
+        if (fTitles.length === 0) return;
+        return fetch('/api/admin/titles/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ titles: fTitles }),
+        });
+      })
+      .then(() => refreshCatalog())
+      .catch(() => {});
+  }, [adminToken, refreshCatalog]);
+
+  // Parse shared movie (?title=...) and QR device pairing (?pairCode=...) links on mount
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sharedTitleId = params.get('title');
+    const pairCode = params.get('pairCode');
+    if (sharedTitleId) {
+      setPendingSharedTitleId(sharedTitleId);
+      setShowGoogleWelcome(false);
+    }
+    if (pairCode) {
+      const clean = pairCode.trim().toUpperCase();
+      setInitialPairCode(clean);
+      setShowGoogleWelcome(false);
+      // Automatically complete QR pairing if arriving via scanned QR link
+      const ua = navigator.userAgent;
+      const isMobile = /android|iphone|ipad/i.test(ua);
+      fetch('/api/devices/pair-complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pairCode: clean,
+          deviceName: isMobile ? 'QR Linked Mobile' : 'QR Linked Browser / TV',
+          platform: isMobile ? 'Mobile QR' : 'Web / TV QR',
+        }),
+      })
+        .then(async (r) => ({ ok: r.ok, data: await r.json() }))
+        .then(({ ok, data }) => {
+          if (ok && data.token && data.user) {
+            setUserToken(data.token);
+            setUser(data.user);
+            setInitialPairCode(null);
+            showToast(
+              lang === 'fr'
+                ? 'Appareil connecté via QR Code avec succès !'
+                : 'Device linked via QR code! Welcome to StreamFlix.'
+            );
+            window.history.replaceState({}, '', window.location.pathname);
+          } else {
+            setAuthModalInitialMode('pair');
+            setShowAuthModal(true);
+          }
+        })
+        .catch(() => {
+          setAuthModalInitialMode('pair');
+          setShowAuthModal(true);
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!pendingSharedTitleId || titles.length === 0) return;
+    const match = titles.find((item) => item.id === pendingSharedTitleId);
+    if (match) {
+      setSelectedTitle(match);
+      setPendingSharedTitleId(null);
+    }
+  }, [pendingSharedTitleId, titles]);
+
   useEffect(() => {
     refreshCatalog();
     refreshNotifications();
@@ -259,15 +380,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [page, navigate]);
 
   const hasActiveSubscription = Boolean(
-    user?.subscription &&
-      (user.subscription.status === 'active' || user.subscription.status === 'cancelled') &&
-      user.subscription.expiresAt &&
-      new Date(user.subscription.expiresAt).getTime() > Date.now()
+    isAdminLoggedIn ||
+      (user?.subscription &&
+        (user.subscription.status === 'active' || user.subscription.status === 'cancelled') &&
+        user.subscription.expiresAt &&
+        new Date(user.subscription.expiresAt).getTime() > Date.now())
   );
 
   const openWatch = useCallback(
     (title: TitleItem, episode?: Episode, seasonNumber?: number) => {
-      if (title.isFree || hasActiveSubscription) {
+      if (isAdminLoggedIn || title.isFree || hasActiveSubscription) {
         setSelectedTitle(null);
         setPlayingContext({ title, episode, seasonNumber });
         return;
@@ -278,8 +400,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setShowAuthModal(true);
         showToast(
           lang === 'fr'
-            ? 'Créez un compte puis activez votre abonnement pour regarder ce titre.'
-            : 'Please sign in or register, then activate your pass to watch this title.'
+            ? 'Créez un compte ou connectez-vous avec Google pour regarder ce titre.'
+            : 'Sign in with Google or register, then activate your pass to watch this title.'
         );
       } else {
         setShowSubModal(true);
@@ -290,7 +412,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       }
     },
-    [hasActiveSubscription, user, lang, showToast]
+    [isAdminLoggedIn, hasActiveSubscription, user, lang, showToast]
   );
 
   const closePlayer = useCallback(() => {
@@ -300,13 +422,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const triggerDownload = useCallback(
     async (title: TitleItem, seasonNumber?: number) => {
-      if (!title.isFree && !userToken) {
+      if (!isAdminLoggedIn && !title.isFree && !userToken) {
         setAuthModalInitialMode('register');
         setShowAuthModal(true);
         showToast(lang === 'fr' ? 'Connectez-vous pour télécharger.' : 'Sign in first to download.');
         return;
       }
-      if (!title.isFree && !hasActiveSubscription) {
+      if (!isAdminLoggedIn && !title.isFree && !hasActiveSubscription) {
         setShowSubModal(true);
         showToast(
           lang === 'fr'
@@ -318,7 +440,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (userToken) headers.Authorization = `Bearer ${userToken}`;
+        if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+        else if (userToken) headers.Authorization = `Bearer ${userToken}`;
         const res = await fetch('/api/downloads/reserve', {
           method: 'POST',
           headers,
@@ -330,9 +453,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         if (data.user) setUser(data.user);
-        await refreshUserState();
+        if (userToken) await refreshUserState();
 
-        // Trigger file download cleanly
         const a = document.createElement('a');
         a.href = data.downloadUrl;
         if (data.downloadFilename) {
@@ -351,7 +473,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast('Network error starting download.');
       }
     },
-    [userToken, hasActiveSubscription, lang, refreshUserState, showToast]
+    [isAdminLoggedIn, adminToken, userToken, hasActiveSubscription, lang, refreshUserState, showToast]
   );
 
   const toggleWatchlist = useCallback(
@@ -385,11 +507,104 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setCustomerAuth = useCallback((token: string | null, profile: UserProfile | null) => {
     setUserToken(token);
     setUser(profile);
+    if (token) setShowGoogleWelcome(false);
   }, []);
 
-  const setAdminAuth = useCallback((token: string | null, username: string | null) => {
+  const setAdminAuth = useCallback((token: string | null, username: string | null, staff?: StaffUser | null) => {
     setAdminToken(token);
     setAdminUsername(username);
+    setAdminStaff(staff ?? null);
+    if (token) setShowGoogleWelcome(false);
+  }, []);
+
+  const loginWithGoogle = useCallback(async (): Promise<boolean> => {
+    setGoogleLoading(true);
+    try {
+      const { firebaseUser, idToken } = await signInWithGooglePopup();
+      const res = await fetch('/api/auth/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken, language: lang }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Google sign-in verification failed.');
+        return false;
+      }
+      setUserToken(data.token);
+      setUser(data.user);
+      setShowGoogleWelcome(false);
+      setShowAuthModal(false);
+
+      if (data.adminToken) {
+        setAdminToken(data.adminToken);
+        setAdminUsername(data.adminUsername || firebaseUser.email || 'Admin');
+        setAdminStaff(data.adminStaff || null);
+      }
+
+      syncUserProfileToFirestore(firebaseUser.uid, data.user).catch(() => {});
+      await refreshUserState(data.token);
+
+      showToast(
+        data.adminToken
+          ? lang === 'fr'
+            ? `Connecté avec Google (Accès Admin Gratuit activé) : ${data.user.fullName}`
+            : `Signed in with Google (Free Admin Access unlocked): ${data.user.fullName}`
+          : lang === 'fr'
+          ? `Bienvenue sur StreamFlix, ${data.user.fullName} !`
+          : `Welcome to StreamFlix, ${data.user.fullName}!`
+      );
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In cancelled.';
+      if (!msg.includes('popup-closed-by-user')) {
+        showToast(msg);
+      }
+      return false;
+    } finally {
+      setGoogleLoading(false);
+    }
+  }, [lang, refreshUserState, showToast]);
+
+  const completeDevicePairing = useCallback(
+    async (code: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const ua = navigator.userAgent;
+        const isMobile = /android|iphone|ipad/i.test(ua);
+        const res = await fetch('/api/devices/pair-complete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pairCode: code.trim().toUpperCase(),
+            deviceName: isMobile ? 'Linked Phone / Tablet' : 'Linked Smart TV / Browser',
+            platform: isMobile ? 'Mobile QR' : 'Web / TV QR',
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          return { ok: false, error: data.error || 'Pairing failed.' };
+        }
+        setUserToken(data.token);
+        setUser(data.user);
+        setShowGoogleWelcome(false);
+        setShowAuthModal(false);
+        setInitialPairCode(null);
+        await refreshUserState(data.token);
+        showToast(
+          lang === 'fr'
+            ? 'Appareil associé par QR Code avec succès !'
+            : 'Device linked via QR code successfully!'
+        );
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error linking device.' };
+      }
+    },
+    [lang, refreshUserState, showToast]
+  );
+
+  const dismissGoogleWelcome = useCallback(() => {
+    setShowGoogleWelcome(false);
   }, []);
 
   const logoutCustomer = useCallback(() => {
@@ -399,6 +614,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setHistory([]);
     setDownloads([]);
     setActiveStreams([]);
+    signOutFirebase().catch(() => {});
     showToast(lang === 'fr' ? 'Déconnecté.' : 'Signed out.');
   }, [lang, showToast]);
 
@@ -414,6 +630,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         goNext,
         canGoBack: pageHistory.length > 1,
         titles,
+        banners,
         settings,
         refreshCatalog,
         user,
@@ -426,8 +643,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requests,
         adminToken,
         adminUsername,
+        adminStaff,
+        isAdminLoggedIn,
         setAdminAuth,
         setCustomerAuth,
+        loginWithGoogle,
+        googleLoading,
+        showGoogleWelcome,
+        dismissGoogleWelcome,
+        initialPairCode,
+        completeDevicePairing,
         refreshUserState,
         refreshNotifications,
         refreshRequests,
@@ -435,6 +660,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         hasActiveSubscription,
         selectedTitle,
         setSelectedTitle,
+        shareTarget,
+        setShareTarget,
         playingContext,
         closePlayer,
         openWatch,
